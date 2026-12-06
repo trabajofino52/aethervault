@@ -620,7 +620,7 @@ export const UserSupportPanel: React.FC = () => {
                   <div>
                     <strong className="text-amber-300">Cuenta Propietario ({userEmail}):</strong>
                     <p className="text-[11px] text-slate-300 mt-0.5">
-                      Protegida con hashing scrypt en la base de datos SQL. Se verificará tu clave actual en el servidor antes de autorizar el cambio.
+                      Protegida con hashing scrypt en el servidor seguro. Se verificará tu clave actual antes de autorizar el cambio.
                     </p>
                   </div>
                 </div>
@@ -704,7 +704,7 @@ export const UserSupportPanel: React.FC = () => {
                     <span className="text-slate-200 font-mono">{userEmail}</span>
                   </div>
                   <div className="p-2 bg-slate-900/60 rounded border border-slate-800/80">
-                    <span className="text-slate-500 block">Estado de Bóveda:</span>
+                    <span className="text-slate-500 block">Estado de Cuenta:</span>
                     <span className="text-emerald-400 font-bold">Activo & Encriptado</span>
                   </div>
                 </div>
@@ -861,7 +861,7 @@ export const UserSupportPanel: React.FC = () => {
                       <span>Política de Activación de Cuentas Reales</span>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Como medida anti-fraude, las cuentas de juego real se activan automáticamente en el momento en que se confirma el primer depósito en la bóveda. Las cuentas de demostración operan en un entorno aislado.
+                      Como medida anti-fraude, las cuentas de juego real se activan automáticamente en el momento en que se confirma el primer depósito en la plataforma. Las cuentas de demostración operan en un entorno aislado.
                     </p>
                     <div className="pt-1 flex items-center gap-2">
                       <span className="text-[10px] text-slate-400">Estado de tu cuenta:</span>
@@ -922,7 +922,7 @@ export const UserSupportPanel: React.FC = () => {
                     ¿Cómo funcionan los depósitos y acreditaciones?
                   </h4>
                   <p className="text-xs text-slate-300 leading-relaxed pl-5">
-                    Cada depósito confirmado por PayPal, tarjeta o red USDT acredita tus monedas en la bóveda inmediatamente para jugar en todas las mesas disponibles.
+                    Cada depósito confirmado por PayPal, tarjeta o red USDT acredita tus monedas en tu cuenta inmediatamente para jugar en todas las mesas disponibles.
                   </p>
                 </div>
 

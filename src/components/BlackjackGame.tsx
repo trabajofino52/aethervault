@@ -318,7 +318,7 @@ export const BlackjackGame: React.FC = () => {
         {/* Dealer Area */}
         <div className="flex flex-col items-center space-y-2 relative z-10">
           <div className="flex items-center gap-2 text-xs font-semibold text-emerald-200">
-            <span>Crupier de la Bóveda</span>
+            <span>Crupier del Casino</span>
             {gameState !== 'BETTING' && (
               <span className="font-mono-numbers px-2 py-0.5 rounded bg-emerald-950 border border-emerald-700 text-amber-300">
                 Puntaje: {gameState === 'PLAYER_TURN' ? '?' : dealerScore.score}

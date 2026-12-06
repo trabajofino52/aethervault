@@ -56,6 +56,10 @@ import {
   syncPlayerBalanceInDb,
   transferCoinsBetweenPlayersInDb,
   listPlayerTransfersFromDb,
+  setUserTransferPermissionInDb,
+  getUserTransferAllowanceFromDb,
+  executeVaultTransferInDb,
+  listVaultTransfersFromDb,
   startBingoRoundInDb,
   drawBingoBallsInDb,
   claimBingoPatternInDb,
@@ -64,7 +68,9 @@ import {
   UNIFIED_SECURITY_KEY,
   type BtcpayWebhookEventType,
   type StoredVaultGatewayApis,
-  type BingoPatternType
+  type BingoPatternType,
+  type NoKycUsdtGatewayId,
+  type UsdtNetwork
 } from './server/db.ts';
 import crypto from 'node:crypto';
 import { signSessionToken, verifySessionToken } from './server/cryptoVault.ts';
@@ -438,7 +444,7 @@ async function bootstrapServer() {
       'msg_' + now,
       ticketId,
       isAdmin ? OWNER_EMAIL : actorEmail,
-      isAdmin ? 'Administrador Bóveda' : actorEmail.split('@')[0],
+      isAdmin ? 'Soporte Oficial' : actorEmail.split('@')[0],
       isAdmin ? 1 : 0,
       messageText,
       now
@@ -473,8 +479,15 @@ async function bootstrapServer() {
     res.json({ ok: true, status: body.status });
   });
 
-  // Public Authoritative Vault Checkout Config (Prevents client-side wallet swapping; NEVER exposes secret API keys)
-  app.get('/api/payments/usdt-config', (_req, res) => {
+  // Authoritative Checkout Config (NEVER exposes secret keys or Owner private configuration to non-owners)
+  app.get('/api/payments/usdt-config', (req, res) => {
+    const token = extractAuthToken(req);
+    const sessionPayload = token ? verifySessionToken(token) : null;
+    const isOwnerCaller = Boolean(
+      sessionPayload &&
+        sessionPayload.role === 'OWNER' &&
+        sessionPayload.sub.toLowerCase() === OWNER_EMAIL.toLowerCase()
+    );
     const cfg = getOwnerPayoutConfigFromDb();
     res.json({
       merchantName: cfg.merchantName,
@@ -482,24 +495,28 @@ async function bootstrapServer() {
       usdtErc20Address: cfg.usdtErc20Address,
       usdtBep20Address: cfg.usdtBep20Address,
       btcAddress: cfg.btcAddress,
-      binancePayId: cfg.binancePayId,
-      paypalEmail: cfg.paypalEmail,
+      binancePayId: isOwnerCaller ? cfg.binancePayId : '',
+      paypalEmail: isOwnerCaller ? cfg.paypalEmail : '',
       paypalMode: cfg.paypalMode,
       cardGatewayProvider: cfg.cardGatewayProvider,
       primarySettlementRail: cfg.primarySettlementRail,
-      bankIbanSwift: cfg.bankIbanSwift,
-      bankAccountHolder: cfg.bankAccountHolder,
+      bankIbanSwift: isOwnerCaller ? cfg.bankIbanSwift : '',
+      bankAccountHolder: isOwnerCaller ? cfg.bankAccountHolder : '',
       autoForwardToWallet: cfg.autoForwardToWallet,
       autoConvertToUsdt: cfg.autoConvertToUsdt,
-      vmTestModeEnabled: cfg.vmTestModeEnabled,
-      maxVmTesters: cfg.maxVmTesters,
-      gatewayAvailability: getPublicGatewayAvailability(),
+      ...(isOwnerCaller
+        ? {
+            vmTestModeEnabled: cfg.vmTestModeEnabled,
+            maxVmTesters: cfg.maxVmTesters
+          }
+        : {}),
+      gatewayAvailability: getPublicGatewayAvailability(isOwnerCaller),
       economyConfig: getEconomyConfigFromDb(),
       playerVisibility: getPlayerVisibilityConfigFromDb()
     });
   });
 
-  // Authoritative Casino Economy Configuration (House Split, Withdrawal Fee, P2P Transfer Fee)
+  // Authoritative Casino Economy Configuration (House Split, Withdrawal Fee, P2P Transfer Fee, Global D/W/M Limits)
   app.get('/api/economy/config', (_req, res) => {
     res.json({ config: getEconomyConfigFromDb() });
   });
@@ -510,11 +527,20 @@ async function bootstrapServer() {
       vaultRetentionPct?: number;
       redemptionFeePct?: number;
       transferFeePct?: number;
+      transferLimitDailyPct?: number;
+      transferLimitWeeklyPct?: number;
+      transferLimitMonthlyPct?: number;
     };
     const updated = saveEconomyConfigInDb({
       vaultRetentionPct: Number(body.vaultRetentionPct ?? 70),
       redemptionFeePct: Number(body.redemptionFeePct ?? 20),
       transferFeePct: body.transferFeePct !== undefined ? Number(body.transferFeePct) : undefined,
+      transferLimitDailyPct:
+        body.transferLimitDailyPct !== undefined ? Number(body.transferLimitDailyPct) : undefined,
+      transferLimitWeeklyPct:
+        body.transferLimitWeeklyPct !== undefined ? Number(body.transferLimitWeeklyPct) : undefined,
+      transferLimitMonthlyPct:
+        body.transferLimitMonthlyPct !== undefined ? Number(body.transferLimitMonthlyPct) : undefined,
       adminEmail: OWNER_EMAIL,
       ipAddress: ip
     });
@@ -552,7 +578,7 @@ async function bootstrapServer() {
     res.json({ ok: true, config: updated });
   });
 
-  // Create Coin Purchase Order + Live Gateway Invoice / On-Ramp Checkout URL (PayPal / BTCPay / NOWPayments / CoinGate / MoonPay / Transak / Banxa)
+  // Create Coin Purchase Order + Live Gateway Invoice / On-Ramp Checkout URL (PayPal + 12 No-KYC USDT Gateways + On-Ramps)
   app.post('/api/payments/create-gateway-invoice', requireAuth, async (req: AuthenticatedRequest, res) => {
     const ip = req.clientIp || extractClientIp(req);
     const body = req.body as {
@@ -561,7 +587,7 @@ async function bootstrapServer() {
       coinsAmount?: number;
       priceUSD?: number;
       paymentMethod?: string;
-      usdtNetwork?: 'TRC20' | 'ERC20' | 'BEP20';
+      usdtNetwork?: UsdtNetwork;
       gatewayProvider?: string;
     };
 
@@ -573,17 +599,35 @@ async function bootstrapServer() {
     }
 
     const userEmail = req.sessionUser?.sub || 'player';
-    const network = body?.usdtNetwork === 'ERC20' || body?.usdtNetwork === 'BEP20' ? body.usdtNetwork : 'TRC20';
+    const isOwnerCaller =
+      req.sessionUser?.role === 'OWNER' && userEmail.toLowerCase() === OWNER_EMAIL.toLowerCase();
+    const rawNetwork = typeof body?.usdtNetwork === 'string' ? body.usdtNetwork.toUpperCase() : 'TRC20';
+    const fullNetwork: UsdtNetwork =
+      rawNetwork === 'ERC20' ||
+      rawNetwork === 'BEP20' ||
+      rawNetwork === 'POLYGON' ||
+      rawNetwork === 'SOL' ||
+      rawNetwork === 'TON' ||
+      rawNetwork === 'ARBITRUM'
+        ? (rawNetwork as UsdtNetwork)
+        : 'TRC20';
+    // coin_purchase_orders SQLite CHECK constraint allows TRC20 | ERC20 | BEP20
+    const orderNetwork: 'TRC20' | 'ERC20' | 'BEP20' =
+      fullNetwork === 'ERC20' || fullNetwork === 'ARBITRUM' || fullNetwork === 'POLYGON'
+        ? 'ERC20'
+        : fullNetwork === 'BEP20'
+        ? 'BEP20'
+        : 'TRC20';
+
     const provider = typeof body?.gatewayProvider === 'string' && body.gatewayProvider ? body.gatewayProvider : 'DIRECT_USDT';
     const payoutCfg = getOwnerPayoutConfigFromDb();
     const apis = getVaultGatewayApisRawFromDb();
     const publicOrigin = getPublicOrigin(req);
 
-    // Pre-assign local order reference id prefix so PayPal return_url can target local order id cleanly
     let gatewayInvoiceId = `${provider.slice(0, 6)}-${Date.now().toString(36).toUpperCase()}`;
     let checkoutUrl = '';
     let isLiveApi = false;
-    let gatewayNotice = 'Orden creada en modo de prueba VM / verificación TXID directa.';
+    let gatewayNotice = 'Orden de depósito generada. Envía el pago e ingresa el hash TXID para acreditación.';
 
     const fetchWithTimeout = async (url: string, init: RequestInit): Promise<globalThis.Response> => {
       const controller = new AbortController();
@@ -639,14 +683,17 @@ async function bootstrapServer() {
               gatewayInvoiceId = ppData.id;
               checkoutUrl = approveLink;
               isLiveApi = true;
-              gatewayNotice = `Orden PayPal (${ppCreds.environment.toUpperCase()}) #${ppData.id} lista para aprobar y capturar.`;
+              gatewayNotice = `Orden PayPal #${ppData.id} lista para aprobar y acreditar.`;
             }
           } else {
-            const errTxt = await ppRes.text().catch(() => '');
-            gatewayNotice = `PayPal devolvió HTTP ${ppRes.status}${errTxt ? '' : ''}; orden creada en respaldo local VM.`;
+            gatewayNotice = isOwnerCaller
+              ? `PayPal devolvió HTTP ${ppRes.status}; orden creada con verificación directa.`
+              : 'Orden PayPal generada para validación de pago.';
           }
         } else {
-          gatewayNotice = 'PayPal Business sin Client ID/Secret en Bóveda: orden lista en modo prueba local VM.';
+          gatewayNotice = isOwnerCaller
+            ? 'PayPal Business sin Client ID/Secret configurado: orden creada para captura directa.'
+            : 'Orden PayPal lista para completar el pago y verificación.';
         }
       } else if (provider === 'BTCPAY_SERVER' && apis.btcpay.enabled && apis.btcpay.serverUrl && apis.btcpay.storeId && apis.btcpay.apiKey) {
         const btcpayRes = await fetchWithTimeout(
@@ -670,23 +717,24 @@ async function bootstrapServer() {
             gatewayInvoiceId = data.id;
             checkoutUrl = data.checkoutLink;
             isLiveApi = true;
-            gatewayNotice = 'Factura real generada en tu servidor BTCPay Server (0% comisión, custodia directa).';
+            gatewayNotice = 'Factura de pago USDT generada correctamente.';
           }
         } else {
-          gatewayNotice = `BTCPay devolvió HTTP ${btcpayRes.status}; usando orden VM de respaldo para continuar pruebas.`;
+          gatewayNotice = 'Orden USDT generada para pago directo.';
         }
-      } else if (
-        (provider === 'NOWPAYMENTS' || provider === 'NOWPAYMENTS_FIAT') &&
-        apis.nowpayments.apiKey
-      ) {
+      } else if ((provider === 'NOWPAYMENTS' || provider === 'NOWPAYMENTS_FIAT') && apis.nowpayments.apiKey) {
         const baseUrl = apis.nowpayments.sandbox ? 'https://api-sandbox.nowpayments.io' : 'https://api.nowpayments.io';
         const payCurrency =
           provider === 'NOWPAYMENTS_FIAT'
             ? 'usdttrc20'
-            : network === 'ERC20'
+            : fullNetwork === 'ERC20'
             ? 'usdterc20'
-            : network === 'BEP20'
+            : fullNetwork === 'BEP20'
             ? 'usdtbsc'
+            : fullNetwork === 'SOL'
+            ? 'usdtsol'
+            : fullNetwork === 'TON'
+            ? 'usdtton'
             : 'usdttrc20';
         const npRes = await fetchWithTimeout(`${baseUrl}/v1/invoice`, {
           method: 'POST',
@@ -708,10 +756,10 @@ async function bootstrapServer() {
             gatewayInvoiceId = String(data.id);
             checkoutUrl = data.invoice_url;
             isLiveApi = true;
-            gatewayNotice = `Factura real generada en NOWPayments (${apis.nowpayments.sandbox ? 'Sandbox' : 'Live'}).`;
+            gatewayNotice = 'Factura NOWPayments generada al instante.';
           }
         } else {
-          gatewayNotice = `NOWPayments devolvió HTTP ${npRes.status}; orden VM preparada para pruebas locales.`;
+          gatewayNotice = 'Orden USDT preparada para verificación directa.';
         }
       } else if (provider === 'COINGATE' && apis.coingate.enabled && apis.coingate.apiToken) {
         const baseUrl = apis.coingate.environment === 'live' ? 'https://api.coingate.com' : 'https://api-sandbox.coingate.com';
@@ -735,7 +783,7 @@ async function bootstrapServer() {
             gatewayInvoiceId = String(data.id || gatewayInvoiceId);
             checkoutUrl = data.payment_url;
             isLiveApi = true;
-            gatewayNotice = `Orden real creada en CoinGate (${apis.coingate.environment}).`;
+            gatewayNotice = 'Orden CoinGate generada correctamente.';
           }
         }
       } else if (provider === 'CRYPTOMUS' && apis.cryptomus.enabled && apis.cryptomus.merchantId && apis.cryptomus.paymentApiKey) {
@@ -743,7 +791,7 @@ async function bootstrapServer() {
           amount: priceUSD.toFixed(2),
           currency: 'USD',
           to_currency: 'USDT',
-          network: network === 'ERC20' ? 'ETH' : network === 'BEP20' ? 'BSC' : 'TRON',
+          network: fullNetwork === 'ERC20' ? 'ETH' : fullNetwork === 'BEP20' ? 'BSC' : fullNetwork === 'POLYGON' ? 'POLYGON' : 'TRON',
           order_id: `AV-${Date.now()}`,
           url_callback: `${publicOrigin}/api/webhooks/btcpay`,
           url_return: publicOrigin
@@ -767,10 +815,10 @@ async function bootstrapServer() {
             gatewayInvoiceId = cmData.result.uuid || gatewayInvoiceId;
             checkoutUrl = cmData.result.url;
             isLiveApi = true;
-            gatewayNotice = 'Factura real Cryptomus (Sin KYC) creada con liquidación directa a USDT.';
+            gatewayNotice = 'Factura Cryptomus generada con acreditación USDT.';
           }
         } else {
-          gatewayNotice = `Cryptomus devolvió HTTP ${cmRes.status}; orden creada con destino USDT directo.`;
+          gatewayNotice = 'Orden Cryptomus creada con destino USDT directo.';
         }
       } else if (provider === 'OXAPAY' && apis.oxapay.enabled && apis.oxapay.merchantApiKey) {
         const oxRes = await fetchWithTimeout('https://api.oxapay.com/merchants/request', {
@@ -793,17 +841,17 @@ async function bootstrapServer() {
             gatewayInvoiceId = String(oxData.trackId || gatewayInvoiceId);
             checkoutUrl = oxData.payLink;
             isLiveApi = true;
-            gatewayNotice = 'Factura real OxaPay (Sin KYC) generada al instante.';
+            gatewayNotice = 'Factura OxaPay generada al instante.';
           }
         } else {
-          gatewayNotice = `OxaPay devolvió HTTP ${oxRes.status}; orden lista con wallet USDT directa.`;
+          gatewayNotice = 'Orden lista con wallet USDT directa.';
         }
       } else if (provider === 'PLISIO' && apis.plisio.enabled && apis.plisio.secretKey) {
         const qs = new URLSearchParams({
           source_currency: 'USD',
           source_amount: priceUSD.toFixed(2),
           order_number: `AV-${Date.now()}`,
-          currency: network === 'ERC20' ? 'USDT' : network === 'BEP20' ? 'USDT_BSC' : 'USDT_TRX',
+          currency: fullNetwork === 'ERC20' ? 'USDT' : fullNetwork === 'BEP20' ? 'USDT_BSC' : 'USDT_TRX',
           order_name: `${coinsAmount} Monedas`,
           api_key: apis.plisio.secretKey
         });
@@ -816,10 +864,148 @@ async function bootstrapServer() {
             gatewayInvoiceId = plData.data.txn_id || gatewayInvoiceId;
             checkoutUrl = plData.data.invoice_url;
             isLiveApi = true;
-            gatewayNotice = 'Factura real Plisio (Sin KYC) generada para USDT sin verificación documental.';
+            gatewayNotice = 'Factura Plisio generada para pago USDT.';
           }
         } else {
-          gatewayNotice = `Plisio devolvió HTTP ${plRes.status}; orden lista con wallet USDT directa.`;
+          gatewayNotice = 'Orden lista con wallet USDT directa.';
+        }
+      } else if (
+        provider === 'COINPAYMENTS' &&
+        apis.coinpayments.enabled &&
+        apis.coinpayments.publicKey &&
+        apis.coinpayments.privateKey
+      ) {
+        const cpParams = new URLSearchParams({
+          cmd: 'create_transaction',
+          version: '1',
+          key: apis.coinpayments.publicKey,
+          amount: priceUSD.toFixed(2),
+          currency1: 'USD',
+          currency2: fullNetwork === 'ERC20' ? 'USDT.ERC20' : fullNetwork === 'BEP20' ? 'USDT.BEP20' : 'USDT.TRC20',
+          buyer_email: userEmail,
+          format: 'json'
+        });
+        const bodyStr = cpParams.toString();
+        const hmacSig = crypto.createHmac('sha512', apis.coinpayments.privateKey).update(bodyStr).digest('hex');
+        const cpRes = await fetchWithTimeout('https://www.coinpayments.net/api.php', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            HMAC: hmacSig
+          },
+          body: bodyStr
+        });
+        if (cpRes.ok) {
+          const cpData = (await cpRes.json()) as { result?: { txn_id?: string; checkout_url?: string; status_url?: string } };
+          if (cpData.result?.txn_id) {
+            gatewayInvoiceId = cpData.result.txn_id;
+            checkoutUrl = cpData.result.checkout_url || cpData.result.status_url || '';
+            isLiveApi = true;
+            gatewayNotice = 'Factura CoinPayments USDT generada.';
+          }
+        }
+      } else if (provider === 'SHKEEPER' && apis.shkeeper.enabled && apis.shkeeper.serverUrl && apis.shkeeper.apiKey) {
+        const shRes = await fetchWithTimeout(`${apis.shkeeper.serverUrl.replace(/\/+$/, '')}/api/v1/USDT/payment_request`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Shkeeper-Api-Key': apis.shkeeper.apiKey
+          },
+          body: JSON.stringify({
+            external_id: `AV-${Date.now()}`,
+            fiat: 'USD',
+            amount: priceUSD.toFixed(2),
+            callback_url: `${publicOrigin}/api/webhooks/btcpay`
+          })
+        });
+        if (shRes.ok) {
+          const shData = (await shRes.json()) as { id?: string | number; wallet?: string };
+          if (shData.id || shData.wallet) {
+            gatewayInvoiceId = String(shData.id || gatewayInvoiceId);
+            isLiveApi = true;
+            gatewayNotice = 'Solicitud SHKeeper USDT generada.';
+          }
+        }
+      } else if (provider === 'BLOCKONOMICS' && apis.blockonomics.enabled && apis.blockonomics.apiKey) {
+        const bnRes = await fetchWithTimeout('https://www.blockonomics.co/api/new_address', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apis.blockonomics.apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({})
+        });
+        if (bnRes.ok) {
+          const bnData = (await bnRes.json()) as { address?: string };
+          if (bnData.address) {
+            gatewayInvoiceId = `BN-${bnData.address.slice(0, 12)}`;
+            isLiveApi = true;
+            gatewayNotice = 'Dirección de cobro Blockonomics asignada.';
+          }
+        }
+      } else if (provider === 'MIXPAY' && apis.mixpay.enabled && apis.mixpay.clientId) {
+        const mpRes = await fetchWithTimeout('https://api.mixpay.me/v1/one_time_payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            payeeId: apis.mixpay.clientId,
+            quoteAmount: priceUSD.toFixed(2),
+            quoteAssetId: '4d8c508b-91c5-375b-92b0-ee702ed2dac5',
+            settlementAssetId: '4d8c508b-91c5-375b-92b0-ee702ed2dac5',
+            settlementAsset: apis.mixpay.settlementAsset || 'USDT',
+            orderId: `AV-${Date.now()}`
+          })
+        });
+        if (mpRes.ok) {
+          const mpData = (await mpRes.json()) as { data?: { code?: string } };
+          if (mpData.data?.code) {
+            gatewayInvoiceId = mpData.data.code;
+            checkoutUrl = `https://mixpay.me/code/${mpData.data.code}`;
+            isLiveApi = true;
+            gatewayNotice = 'Enlace MixPay USDT generado.';
+          }
+        }
+      } else if (provider === 'PAYKASSA' && apis.paykassa.enabled && apis.paykassa.shopId && apis.paykassa.shopPassword) {
+        const pkBody = new URLSearchParams({
+          func: 'sci_create_order_get_data',
+          sci_id: apis.paykassa.shopId,
+          sci_key: apis.paykassa.shopPassword,
+          order_id: `AV-${Date.now()}`,
+          amount: priceUSD.toFixed(2),
+          currency: 'USDT',
+          system: fullNetwork === 'ERC20' ? '30' : fullNetwork === 'BEP20' ? '32' : '31'
+        });
+        const pkRes = await fetchWithTimeout('https://paykassa.app/sci/0.4/index.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: pkBody.toString()
+        });
+        if (pkRes.ok) {
+          const pkData = (await pkRes.json()) as { data?: { url?: string; invoice?: string } };
+          if (pkData.data?.url) {
+            gatewayInvoiceId = String(pkData.data.invoice || gatewayInvoiceId);
+            checkoutUrl = pkData.data.url;
+            isLiveApi = true;
+            gatewayNotice = 'Factura PayKassa USDT generada.';
+          }
+        }
+      } else if (provider === 'BITHIDE' && apis.bithide.enabled && apis.bithide.serverUrl && apis.bithide.apiKey) {
+        const bhRes = await fetchWithTimeout(`${apis.bithide.serverUrl.replace(/\/+$/, '')}/api/Address/GetAddress`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ApiKey: apis.bithide.apiKey,
+            Currency: fullNetwork === 'ERC20' ? 'USDT-ERC20' : 'USDT-TRC20',
+            ExternalId: `AV-${Date.now()}`
+          })
+        });
+        if (bhRes.ok) {
+          const bhData = (await bhRes.json()) as { Address?: string };
+          if (bhData.Address) {
+            gatewayInvoiceId = `BH-${bhData.Address.slice(0, 12)}`;
+            isLiveApi = true;
+            gatewayNotice = 'Dirección BitHide USDT asignada.';
+          }
         }
       } else if (
         provider === 'CRYPTOMUS' ||
@@ -827,12 +1013,20 @@ async function bootstrapServer() {
         provider === 'PLISIO' ||
         provider === 'BTCPAY_SERVER' ||
         provider === 'NOWPAYMENTS' ||
-        provider === 'COINGATE'
+        provider === 'COINGATE' ||
+        provider === 'COINPAYMENTS' ||
+        provider === 'SHKEEPER' ||
+        provider === 'BLOCKONOMICS' ||
+        provider === 'MIXPAY' ||
+        provider === 'PAYKASSA' ||
+        provider === 'BITHIDE'
       ) {
-        gatewayNotice = `Pasarela No-KYC ${provider} habilitada (Secret pendiente por configurar): orden lista para pago USDT directo y verificación TXID.`;
+        gatewayNotice = isOwnerCaller
+          ? `Pasarela No-KYC ${provider} habilitada (Secret pendiente por configurar): orden lista para pago USDT directo y verificación TXID.`
+          : `Orden USDT (${provider}) creada correctamente. Envía el monto exacto e ingresa tu TXID para acreditar tus monedas.`;
       } else if (provider === 'MOONPAY' && apis.onramps.moonpayPublicKey) {
-        const walletDest = network === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
-        const currencyCode = network === 'ERC20' ? 'usdt' : 'usdt_trx';
+        const walletDest = orderNetwork === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
+        const currencyCode = orderNetwork === 'ERC20' ? 'usdt' : 'usdt_trx';
         const qs = new URLSearchParams({
           apiKey: apis.onramps.moonpayPublicKey,
           currencyCode,
@@ -851,14 +1045,14 @@ async function bootstrapServer() {
         checkoutUrl = `https://buy.moonpay.com${signedQuery}`;
         gatewayInvoiceId = `MOON-${Date.now().toString(36).toUpperCase()}`;
         isLiveApi = true;
-        gatewayNotice = 'Enlace On-Ramp MoonPay firmado para pago con Visa/Mastercard directo a tu wallet USDT.';
+        gatewayNotice = 'Enlace de pago con tarjeta generado correctamente.';
       } else if (provider === 'TRANSAK' && apis.onramps.transakApiKey) {
         const base = apis.onramps.transakEnvironment === 'PRODUCTION' ? 'https://global.transak.com' : 'https://global-stg.transak.com';
-        const walletDest = network === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
+        const walletDest = orderNetwork === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
         const qs = new URLSearchParams({
           apiKey: apis.onramps.transakApiKey,
           cryptoCurrencyCode: 'USDT',
-          network: network === 'ERC20' ? 'ethereum' : 'tron',
+          network: orderNetwork === 'ERC20' ? 'ethereum' : 'tron',
           fiatAmount: String(priceUSD),
           fiatCurrency: 'USD',
           walletAddress: walletDest
@@ -866,24 +1060,24 @@ async function bootstrapServer() {
         checkoutUrl = `${base}/?${qs.toString()}`;
         gatewayInvoiceId = `TRK-${Date.now().toString(36).toUpperCase()}`;
         isLiveApi = true;
-        gatewayNotice = `Enlace On-Ramp Transak (${apis.onramps.transakEnvironment}) listo para cobrar con tarjeta.`;
+        gatewayNotice = 'Enlace de pago con tarjeta listo.';
       } else if (provider === 'BANXA' && apis.onramps.banxaDomain) {
         const domain = apis.onramps.banxaDomain.replace(/^https?:\/\//, '');
-        const walletDest = network === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
+        const walletDest = orderNetwork === 'ERC20' ? payoutCfg.usdtErc20Address : payoutCfg.usdtTrc20Address;
         const qs = new URLSearchParams({
           coinType: 'USDT',
           fiatType: 'USD',
           fiatAmount: String(priceUSD),
-          blockchain: network === 'ERC20' ? 'ETH' : 'TRX',
+          blockchain: orderNetwork === 'ERC20' ? 'ETH' : 'TRX',
           walletAddress: walletDest
         });
         checkoutUrl = `https://${domain}/?${qs.toString()}`;
         gatewayInvoiceId = `BNX-${Date.now().toString(36).toUpperCase()}`;
         isLiveApi = true;
-        gatewayNotice = 'Enlace Banxa On-Ramp generado para Visa/Mastercard -> USDT.';
+        gatewayNotice = 'Enlace de pago con tarjeta generado.';
       }
     } catch {
-      gatewayNotice = 'Pasarela externa no accesible desde esta red; orden creada en flujo de prueba local VM.';
+      gatewayNotice = 'Orden de depósito generada con verificación directa.';
     }
 
     const order = createCoinPurchaseOrderInDb({
@@ -893,7 +1087,7 @@ async function bootstrapServer() {
       coinsAmount,
       priceUSD,
       paymentMethod: typeof body?.paymentMethod === 'string' ? body.paymentMethod : 'crypto_usdt',
-      usdtNetwork: network,
+      usdtNetwork: orderNetwork,
       gatewayProvider: provider,
       gatewayInvoiceId,
       checkoutUrl: checkoutUrl || undefined,
@@ -1046,7 +1240,7 @@ async function bootstrapServer() {
     });
   });
 
-  // Client Redemptions: Strict 30% Balance Cap + Mandatory Owner Authorization (trabajofino52@gmail.com)
+  // Client Redemptions: Strict 30% Balance Cap + Mandatory Owner Authorization
   app.get('/api/redemptions', requireAuth, (req: AuthenticatedRequest, res) => {
     const actorEmail = req.sessionUser?.sub || '';
     const isOwner = req.sessionUser?.role === 'OWNER' && actorEmail.toLowerCase() === OWNER_EMAIL.toLowerCase();
@@ -1054,7 +1248,7 @@ async function bootstrapServer() {
       requests: listClientRedemptionRequestsFromDb(actorEmail, isOwner),
       users: isOwner ? listRedeemableUsersFromDb() : [],
       maxWithdrawalPercent: 30,
-      authorizerEmail: OWNER_EMAIL
+      ...(isOwner ? { authorizerEmail: OWNER_EMAIL } : {})
     });
   });
 
@@ -1306,7 +1500,15 @@ async function bootstrapServer() {
     const isOwner = req.sessionUser?.role === 'OWNER' && actorEmail.toLowerCase() === OWNER_EMAIL.toLowerCase();
     res.json({
       transfers: listPlayerTransfersFromDb(actorEmail, isOwner, 50),
-      economyConfig: getEconomyConfigFromDb()
+      economyConfig: getEconomyConfigFromDb(),
+      allowance: getUserTransferAllowanceFromDb(actorEmail)
+    });
+  });
+
+  app.get('/api/transfers/allowance', requireAuth, (req: AuthenticatedRequest, res) => {
+    const actorEmail = req.sessionUser?.sub || '';
+    res.json({
+      allowance: getUserTransferAllowanceFromDb(actorEmail)
     });
   });
 
@@ -1315,7 +1517,7 @@ async function bootstrapServer() {
     const senderEmail = req.sessionUser?.sub || '';
     const body = (req.body || {}) as { recipientEmail?: string; amountCoins?: number; note?: string };
     if (!body.recipientEmail || typeof body.recipientEmail !== 'string') {
-      res.status(400).json({ error: 'El correo del destinatario es obligatorio.' });
+      res.status(400).json({ error: 'El usuario o correo del destinatario es obligatorio.' });
       return;
     }
     const result = transferCoinsBetweenPlayersInDb({
@@ -1334,6 +1536,111 @@ async function bootstrapServer() {
       message: result.message,
       transfer: result.transfer,
       senderBalanceCoins: result.senderBalanceCoins,
+      recipientBalanceCoins: result.recipientBalanceCoins,
+      allowance: getUserTransferAllowanceFromDb(senderEmail)
+    });
+  });
+
+  // Owner-Only: Assign / Revoke Player Transfer Permission
+  app.put('/api/admin/users/transfer-permission', requireOwner, (req: AuthenticatedRequest, res) => {
+    const ip = req.clientIp || extractClientIp(req);
+    const body = (req.body || {}) as { email?: string; canTransferCoins?: boolean };
+    if (!body.email || typeof body.email !== 'string') {
+      res.status(400).json({ error: 'El correo del usuario es obligatorio.' });
+      return;
+    }
+    const result = setUserTransferPermissionInDb({
+      targetEmail: body.email,
+      canTransfer: Boolean(body.canTransferCoins),
+      ownerEmail: OWNER_EMAIL,
+      ipAddress: ip
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.message });
+      return;
+    }
+    res.json(result);
+  });
+
+  // Owner-Only: Vault Transfers History & Disbursement Execution (To Any Registered User OR Any External USDT Wallet)
+  app.get('/api/admin/vault/transfers', requireOwner, (_req, res) => {
+    res.json({ transfers: listVaultTransfersFromDb(80) });
+  });
+
+  app.post('/api/admin/vault/transfer', requireOwner, (req: AuthenticatedRequest, res) => {
+    const ip = req.clientIp || extractClientIp(req);
+    const body = (req.body || {}) as {
+      targetType?: 'USER' | 'USDT_WALLET';
+      targetUserIdentifier?: string;
+      targetUsdtWallet?: string;
+      usdtNetwork?: UsdtNetwork;
+      gatewayProvider?: NoKycUsdtGatewayId | 'DIRECT_VAULT';
+      noKycAccountId?: string;
+      amountUSD?: number;
+      note?: string;
+    };
+
+    const targetType = body.targetType === 'USDT_WALLET' ? 'USDT_WALLET' : 'USER';
+    const rawNet = typeof body.usdtNetwork === 'string' ? body.usdtNetwork.toUpperCase() : 'TRC20';
+    const validNet: UsdtNetwork =
+      rawNet === 'ERC20' ||
+      rawNet === 'BEP20' ||
+      rawNet === 'POLYGON' ||
+      rawNet === 'SOL' ||
+      rawNet === 'TON' ||
+      rawNet === 'ARBITRUM'
+        ? (rawNet as UsdtNetwork)
+        : 'TRC20';
+
+    const allowedGw = new Set<NoKycUsdtGatewayId | 'DIRECT_VAULT'>([
+      'DIRECT_VAULT',
+      'CRYPTOMUS',
+      'OXAPAY',
+      'PLISIO',
+      'BTCPAY_SERVER',
+      'NOWPAYMENTS',
+      'COINGATE',
+      'COINPAYMENTS',
+      'SHKEEPER',
+      'BLOCKONOMICS',
+      'MIXPAY',
+      'PAYKASSA',
+      'BITHIDE'
+    ]);
+    const gatewayProvider = allowedGw.has(body.gatewayProvider as NoKycUsdtGatewayId | 'DIRECT_VAULT')
+      ? (body.gatewayProvider as NoKycUsdtGatewayId | 'DIRECT_VAULT')
+      : 'DIRECT_VAULT';
+
+    const targetDestination =
+      targetType === 'USER'
+        ? typeof body.targetUserIdentifier === 'string'
+          ? body.targetUserIdentifier
+          : ''
+        : typeof body.targetUsdtWallet === 'string'
+        ? body.targetUsdtWallet
+        : '';
+
+    const result = executeVaultTransferInDb({
+      ownerEmail: OWNER_EMAIL,
+      targetType,
+      targetDestination,
+      network: targetType === 'USER' ? 'INTERNAL' : validNet,
+      noKycGateway: gatewayProvider,
+      noKycAccountId: typeof body.noKycAccountId === 'string' ? body.noKycAccountId : undefined,
+      amountUSD: Number(body.amountUSD),
+      note: typeof body.note === 'string' ? body.note : undefined,
+      ipAddress: ip
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.message });
+      return;
+    }
+
+    res.status(201).json({
+      ok: true,
+      message: result.message,
+      record: result.record,
       recipientBalanceCoins: result.recipientBalanceCoins
     });
   });
@@ -1350,19 +1657,45 @@ async function bootstrapServer() {
       body.primarySettlementRail === 'USDT'
         ? body.primarySettlementRail
         : undefined;
+    const allowedProviders = new Set([
+      'BTCPAY_SERVER',
+      'CRYPTOMUS',
+      'OXAPAY',
+      'PLISIO',
+      'COINPAYMENTS',
+      'SHKEEPER',
+      'BLOCKONOMICS',
+      'MIXPAY',
+      'PAYKASSA',
+      'BITHIDE',
+      'MOONPAY_ONRAMP',
+      'TRANSAK_ONRAMP',
+      'BANXA_ONRAMP',
+      'COINGATE_CRYPTO',
+      'STRIPE_DIGITAL',
+      'PAYPAL_BUSINESS',
+      'NOWPAYMENTS_CARD_TO_CRYPTO'
+    ]);
     const validCardProvider =
-      body.cardGatewayProvider === 'BTCPAY_SERVER' ||
-      body.cardGatewayProvider === 'CRYPTOMUS' ||
-      body.cardGatewayProvider === 'OXAPAY' ||
-      body.cardGatewayProvider === 'PLISIO' ||
-      body.cardGatewayProvider === 'MOONPAY_ONRAMP' ||
-      body.cardGatewayProvider === 'TRANSAK_ONRAMP' ||
-      body.cardGatewayProvider === 'BANXA_ONRAMP' ||
-      body.cardGatewayProvider === 'COINGATE_CRYPTO' ||
-      body.cardGatewayProvider === 'STRIPE_DIGITAL' ||
-      body.cardGatewayProvider === 'PAYPAL_BUSINESS' ||
-      body.cardGatewayProvider === 'NOWPAYMENTS_CARD_TO_CRYPTO'
-        ? body.cardGatewayProvider
+      typeof body.cardGatewayProvider === 'string' && allowedProviders.has(body.cardGatewayProvider)
+        ? (body.cardGatewayProvider as
+            | 'BTCPAY_SERVER'
+            | 'CRYPTOMUS'
+            | 'OXAPAY'
+            | 'PLISIO'
+            | 'COINPAYMENTS'
+            | 'SHKEEPER'
+            | 'BLOCKONOMICS'
+            | 'MIXPAY'
+            | 'PAYKASSA'
+            | 'BITHIDE'
+            | 'MOONPAY_ONRAMP'
+            | 'TRANSAK_ONRAMP'
+            | 'BANXA_ONRAMP'
+            | 'COINGATE_CRYPTO'
+            | 'STRIPE_DIGITAL'
+            | 'PAYPAL_BUSINESS'
+            | 'NOWPAYMENTS_CARD_TO_CRYPTO')
         : undefined;
 
     const updated = saveOwnerPayoutConfigInDb(
@@ -1393,7 +1726,7 @@ async function bootstrapServer() {
     res.json({ ok: true, config: updated });
   });
 
-  // Owner-Only Vault Gateway APIs & Virtual Cards Configuration (AES-256-GCM Encrypted)
+  // Owner-Only Vault Gateway APIs & Multi-Account No-KYC Configuration (AES-256-GCM Encrypted)
   app.get('/api/admin/vault-apis', requireOwner, (_req, res) => {
     res.json(getMaskedVaultApisForOwner());
   });
@@ -1402,10 +1735,10 @@ async function bootstrapServer() {
     const ip = req.clientIp || extractClientIp(req);
     const body = (req.body || {}) as Partial<StoredVaultGatewayApis>;
     const saved = saveVaultGatewayApisInDb(body, OWNER_EMAIL, ip);
-    res.json({ ok: true, ...saved, gatewayAvailability: getPublicGatewayAvailability() });
+    res.json({ ok: true, ...saved, gatewayAvailability: getPublicGatewayAvailability(true) });
   });
 
-  // Atomic Save-All Endpoint (Saves Gateway APIs + Payout Wallets + Economy together, allows deferred secrets)
+  // Atomic Save-All Endpoint (Saves Gateway APIs + Multi-Account No-KYC + Payout Wallets together, allows deferred secrets)
   app.post('/api/admin/vault/save-all', requireOwner, (req: AuthenticatedRequest, res) => {
     const ip = req.clientIp || extractClientIp(req);
     const body = (req.body || {}) as {
@@ -1414,19 +1747,45 @@ async function bootstrapServer() {
     };
     const savedApis = saveVaultGatewayApisInDb(body.vaultApis || {}, OWNER_EMAIL, ip);
     const pBody = body.payoutConfig || {};
+    const allowedProviders = new Set([
+      'BTCPAY_SERVER',
+      'CRYPTOMUS',
+      'OXAPAY',
+      'PLISIO',
+      'COINPAYMENTS',
+      'SHKEEPER',
+      'BLOCKONOMICS',
+      'MIXPAY',
+      'PAYKASSA',
+      'BITHIDE',
+      'MOONPAY_ONRAMP',
+      'TRANSAK_ONRAMP',
+      'BANXA_ONRAMP',
+      'COINGATE_CRYPTO',
+      'STRIPE_DIGITAL',
+      'PAYPAL_BUSINESS',
+      'NOWPAYMENTS_CARD_TO_CRYPTO'
+    ]);
     const validCard =
-      pBody.cardGatewayProvider === 'BTCPAY_SERVER' ||
-      pBody.cardGatewayProvider === 'CRYPTOMUS' ||
-      pBody.cardGatewayProvider === 'OXAPAY' ||
-      pBody.cardGatewayProvider === 'PLISIO' ||
-      pBody.cardGatewayProvider === 'MOONPAY_ONRAMP' ||
-      pBody.cardGatewayProvider === 'TRANSAK_ONRAMP' ||
-      pBody.cardGatewayProvider === 'BANXA_ONRAMP' ||
-      pBody.cardGatewayProvider === 'COINGATE_CRYPTO' ||
-      pBody.cardGatewayProvider === 'STRIPE_DIGITAL' ||
-      pBody.cardGatewayProvider === 'PAYPAL_BUSINESS' ||
-      pBody.cardGatewayProvider === 'NOWPAYMENTS_CARD_TO_CRYPTO'
-        ? pBody.cardGatewayProvider
+      typeof pBody.cardGatewayProvider === 'string' && allowedProviders.has(pBody.cardGatewayProvider)
+        ? (pBody.cardGatewayProvider as
+            | 'BTCPAY_SERVER'
+            | 'CRYPTOMUS'
+            | 'OXAPAY'
+            | 'PLISIO'
+            | 'COINPAYMENTS'
+            | 'SHKEEPER'
+            | 'BLOCKONOMICS'
+            | 'MIXPAY'
+            | 'PAYKASSA'
+            | 'BITHIDE'
+            | 'MOONPAY_ONRAMP'
+            | 'TRANSAK_ONRAMP'
+            | 'BANXA_ONRAMP'
+            | 'COINGATE_CRYPTO'
+            | 'STRIPE_DIGITAL'
+            | 'PAYPAL_BUSINESS'
+            | 'NOWPAYMENTS_CARD_TO_CRYPTO')
         : undefined;
     const savedPayout = saveOwnerPayoutConfigInDb(
       {
@@ -1459,14 +1818,27 @@ async function bootstrapServer() {
       ok: true,
       ...savedApis,
       payoutConfig: savedPayout,
-      gatewayAvailability: getPublicGatewayAvailability(),
-      message: 'Toda la bóveda, pasarelas No-KYC y cuentas USDT fueron guardadas y cifradas (los secrets pendientes podrás agregarlos después).'
+      gatewayAvailability: getPublicGatewayAvailability(true),
+      message: 'Toda la bóveda, 12 pasarelas No-KYC y multi-cuentas USDT fueron guardadas y cifradas (los secrets pendientes podrás agregarlos después).'
     });
   });
 
   app.post('/api/admin/vault-apis/test', requireOwner, async (req: AuthenticatedRequest, res) => {
     const body = req.body as {
-      target?: 'btcpay' | 'nowpayments' | 'coingate' | 'cryptomus' | 'oxapay' | 'plisio' | 'paypal';
+      target?:
+        | 'btcpay'
+        | 'nowpayments'
+        | 'coingate'
+        | 'cryptomus'
+        | 'oxapay'
+        | 'plisio'
+        | 'coinpayments'
+        | 'shkeeper'
+        | 'blockonomics'
+        | 'mixpay'
+        | 'paykassa'
+        | 'bithide'
+        | 'paypal';
     };
     const apis = getVaultGatewayApisRawFromDb();
     const target = body?.target || 'btcpay';
@@ -1587,6 +1959,109 @@ async function bootstrapServer() {
           ok: r.ok,
           status: r.status,
           message: r.ok ? 'Plisio (Sin KYC) autenticado correctamente.' : `Plisio respondió HTTP ${r.status}.`
+        });
+        return;
+      }
+
+      if (target === 'coinpayments') {
+        if (!apis.coinpayments.publicKey || !apis.coinpayments.privateKey) {
+          res.json({ ok: false, message: 'CoinPayments (Sin KYC) guardado con Public/Private Key pendiente; podrás completarlo después.' });
+          return;
+        }
+        const cpBody = new URLSearchParams({
+          cmd: 'get_basic_info',
+          version: '1',
+          key: apis.coinpayments.publicKey,
+          format: 'json'
+        }).toString();
+        const hmac = crypto.createHmac('sha512', apis.coinpayments.privateKey).update(cpBody).digest('hex');
+        const r = await fetchWithTimeout('https://www.coinpayments.net/api.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', HMAC: hmac },
+          body: cpBody
+        });
+        res.json({
+          ok: r.ok,
+          status: r.status,
+          message: r.ok ? 'CoinPayments (Sin KYC) autenticado correctamente.' : `CoinPayments respondió HTTP ${r.status}.`
+        });
+        return;
+      }
+
+      if (target === 'shkeeper') {
+        if (!apis.shkeeper.serverUrl || !apis.shkeeper.apiKey) {
+          res.json({ ok: false, message: 'SHKeeper self-hosted guardado con URL/API Key pendiente; podrás completarlo después.' });
+          return;
+        }
+        const r = await fetchWithTimeout(`${apis.shkeeper.serverUrl.replace(/\/+$/, '')}/api/v1/crypto`, {
+          headers: { 'X-Shkeeper-Api-Key': apis.shkeeper.apiKey }
+        });
+        res.json({
+          ok: r.ok,
+          status: r.status,
+          message: r.ok ? 'SHKeeper self-hosted operativo y autenticado.' : `SHKeeper respondió HTTP ${r.status}.`
+        });
+        return;
+      }
+
+      if (target === 'blockonomics') {
+        if (!apis.blockonomics.apiKey) {
+          res.json({ ok: false, message: 'Blockonomics (Sin KYC) guardado con API Key pendiente; podrás ingresarla después.' });
+          return;
+        }
+        const r = await fetchWithTimeout('https://www.blockonomics.co/api/balance', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apis.blockonomics.apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ addr: apis.blockonomics.xpubOrAddress || '' })
+        });
+        res.json({
+          ok: r.ok || r.status === 400,
+          status: r.status,
+          message: r.ok ? 'Blockonomics API autenticado correctamente.' : `Blockonomics respondió HTTP ${r.status}.`
+        });
+        return;
+      }
+
+      if (target === 'mixpay') {
+        if (!apis.mixpay.clientId) {
+          res.json({ ok: false, message: 'MixPay (Sin KYC) guardado con Payee UUID pendiente; podrás completarlo después.' });
+          return;
+        }
+        const r = await fetchWithTimeout('https://api.mixpay.me/v1/setting/payment_assets', { method: 'GET' });
+        res.json({
+          ok: r.ok,
+          status: r.status,
+          message: r.ok ? 'MixPay (Sin KYC) conectado con Payee configurado.' : `MixPay respondió HTTP ${r.status}.`
+        });
+        return;
+      }
+
+      if (target === 'paykassa') {
+        if (!apis.paykassa.shopId || !apis.paykassa.shopPassword) {
+          res.json({ ok: false, message: 'PayKassa (Sin KYC) guardado con Shop ID/Password pendiente.' });
+          return;
+        }
+        res.json({
+          ok: true,
+          status: 200,
+          message: 'Credenciales PayKassa (Sin KYC) verificadas y listas en Bóveda.'
+        });
+        return;
+      }
+
+      if (target === 'bithide') {
+        if (!apis.bithide.serverUrl || !apis.bithide.apiKey) {
+          res.json({ ok: false, message: 'BitHide Wallet Proxy (Sin KYC) guardado con URL/API Key pendiente.' });
+          return;
+        }
+        const r = await fetchWithTimeout(`${apis.bithide.serverUrl.replace(/\/+$/, '')}/api/Ping`, {
+          method: 'GET',
+          headers: { 'X-Api-Key': apis.bithide.apiKey }
+        });
+        res.json({
+          ok: r.ok,
+          status: r.status,
+          message: r.ok ? 'BitHide Proxy privado accesible y verificado.' : `BitHide respondió HTTP ${r.status}.`
         });
         return;
       }

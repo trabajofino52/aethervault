@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useGame } from '../context/GameContext';
 import { COIN_TIERS, PAYMENT_METHODS } from '../data/coinTiers';
-import { CoinPackageTier, CoinPurchaseOrder, PaymentMethodType, UsdtNetwork } from '../types';
+import { CoinPackageTier, CoinPurchaseOrder, NoKycUsdtGatewayId, PaymentMethodType, UsdtNetwork } from '../types';
 import {
   Coins,
   ShieldCheck,
@@ -38,6 +38,7 @@ export const StoreModal: React.FC = () => {
     gatewayAvailability,
     userEmail,
     authToken,
+    isOwner,
     openAuthModal,
     setIsSupportPanelOpen,
     capturePayPalOrder
@@ -46,9 +47,7 @@ export const StoreModal: React.FC = () => {
   const [activeTier, setActiveTier] = useState<CoinPackageTier | null>(selectedStoreTier || COIN_TIERS[3]);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodType>('crypto_usdt');
   const [usdtNetwork, setUsdtNetwork] = useState<UsdtNetwork>('TRC20');
-  const [cryptoGateway, setCryptoGateway] = useState<
-    'DIRECT_USDT' | 'BTCPAY_SERVER' | 'CRYPTOMUS' | 'OXAPAY' | 'PLISIO' | 'NOWPAYMENTS' | 'COINGATE'
-  >('CRYPTOMUS');
+  const [cryptoGateway, setCryptoGateway] = useState<NoKycUsdtGatewayId | 'DIRECT_USDT'>('CRYPTOMUS');
   const [cardOnRamp, setCardOnRamp] = useState<'NOWPAYMENTS_FIAT' | 'MOONPAY' | 'TRANSAK' | 'BANXA'>(
     gatewayAvailability.activeOnRamp || 'MOONPAY'
   );
@@ -144,7 +143,7 @@ export const StoreModal: React.FC = () => {
     setLiveCheckoutUrl(res.checkoutUrl || null);
     setGatewayNotice(res.gatewayNotice || null);
     setPaypalCaptureStatus(null);
-    if (!usdtTxHash.trim() && isVmTester) {
+    if (!usdtTxHash.trim() && isOwner && isVmTester) {
       setUsdtTxHash(`INV-${res.order.gatewayInvoiceId || res.order.id.slice(-8)}`);
     }
     soundFx.playCoinChime();
@@ -191,7 +190,11 @@ export const StoreModal: React.FC = () => {
     }
 
     if (selectedMethod === 'crypto_usdt' && !usdtTxHash.trim()) {
-      setCheckoutError('Ingresa el TXID / Hash de tu transferencia USDT o pulsa "Generar TXID Prueba" para probar en Ngrok.');
+      setCheckoutError(
+        isOwner
+          ? 'Ingresa el TXID / Hash de tu transferencia USDT o pulsa "Generar TXID Prueba".'
+          : 'Ingresa el TXID / Hash de tu transferencia USDT para acreditar tus monedas.'
+      );
       soundFx.playClick();
       return;
     }
@@ -270,7 +273,7 @@ export const StoreModal: React.FC = () => {
                   Tienda Virtual & Recargas en Vivo
                 </h3>
                 <span className="text-xs text-amber-400 font-mono-numbers">10 Niveles</span>
-                {isVmTester ? (
+                {isOwner && isVmTester ? (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
                     Flujo Real Tester VM ({userEmail.split('@')[0]})
                   </span>
@@ -285,7 +288,9 @@ export const StoreModal: React.FC = () => {
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Pasarelas No-KYC (Cryptomus, OxaPay, Plisio, BTCPay Server, NOWPayments, CoinGate) y liquidación directa a bóveda USDT
+                {isOwner
+                  ? '12 Pasarelas No-KYC + Cuentas Multi-Wallet y liquidación directa a bóveda USDT'
+                  : 'Recarga monedas de forma segura con PayPal, Tarjeta Visa/MC o Criptomonedas USDT'}
               </p>
             </div>
           </div>
@@ -322,7 +327,7 @@ export const StoreModal: React.FC = () => {
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Selecciona tu Paquete de Monedas (Nivel 1 - 10)
               </span>
-              <span className="text-xs text-slate-400">Liquidación Verificada en SQL</span>
+              <span className="text-xs text-slate-400">Acreditación Automática</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -405,7 +410,7 @@ export const StoreModal: React.FC = () => {
                   Pasarela Internacional Segura
                 </span>
                 <span className="text-[11px] text-emerald-400 font-mono-numbers">
-                  Tarjeta Virtual: {gatewayAvailability.preferredVirtualCard}
+                  {isOwner ? `Tarjeta Virtual: ${gatewayAvailability.preferredVirtualCard}` : 'Cifrado E2EE 256-Bit'}
                 </span>
               </div>
 
@@ -519,15 +524,15 @@ export const StoreModal: React.FC = () => {
                   <div className="flex items-center justify-between text-slate-200">
                     <span className="text-[11px] font-bold flex items-center gap-1.5 text-emerald-300">
                       <QrCode className="w-3.5 h-3.5" />
-                      Pasarela Crypto & Bóveda USDT / BTC
+                      {isOwner ? 'Pasarela Crypto & Bóveda USDT / BTC' : 'Pago con Criptomonedas USDT / BTC'}
                     </span>
                     <span className="text-[10px] text-amber-400 font-mono-numbers">
                       ${activeTier?.priceUSD || 0} USD
                     </span>
                   </div>
 
-                  {/* No-KYC Multi-Gateway Engine Selector */}
-                  <div className="grid grid-cols-2 gap-1.5">
+                  {/* No-KYC Multi-Gateway Engine Selector (All 12 No-KYC USDT Gateways + Direct USDT) */}
+                  <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
                     {(
                       [
                         { id: 'CRYPTOMUS' as const, label: 'Cryptomus (Sin KYC)', enabled: gatewayAvailability.cryptomusEnabled !== false, live: Boolean(gatewayAvailability.cryptomusConfigured) },
@@ -536,6 +541,12 @@ export const StoreModal: React.FC = () => {
                         { id: 'BTCPAY_SERVER' as const, label: 'BTCPay Server (0%)', enabled: gatewayAvailability.btcpayEnabled !== false, live: Boolean(gatewayAvailability.btcpayConfigured) },
                         { id: 'NOWPAYMENTS' as const, label: 'NOWPayments (No-KYC)', enabled: gatewayAvailability.nowpaymentsEnabled !== false, live: Boolean(gatewayAvailability.nowpaymentsConfigured) },
                         { id: 'COINGATE' as const, label: 'CoinGate', enabled: gatewayAvailability.coingateEnabled !== false, live: Boolean(gatewayAvailability.coingateConfigured) },
+                        { id: 'COINPAYMENTS' as const, label: 'CoinPayments (USDT)', enabled: gatewayAvailability.coinpaymentsEnabled !== false, live: Boolean(gatewayAvailability.coinpaymentsConfigured) },
+                        { id: 'SHKEEPER' as const, label: 'SHKeeper (0% Fee)', enabled: gatewayAvailability.shkeeperEnabled !== false, live: Boolean(gatewayAvailability.shkeeperConfigured) },
+                        { id: 'BLOCKONOMICS' as const, label: 'Blockonomics (P2P)', enabled: gatewayAvailability.blockonomicsEnabled !== false, live: Boolean(gatewayAvailability.blockonomicsConfigured) },
+                        { id: 'MIXPAY' as const, label: 'MixPay (Sin KYC)', enabled: gatewayAvailability.mixpayEnabled !== false, live: Boolean(gatewayAvailability.mixpayConfigured) },
+                        { id: 'PAYKASSA' as const, label: 'Paykassa (TRC20/BEP20)', enabled: gatewayAvailability.paykassaEnabled !== false, live: Boolean(gatewayAvailability.paykassaConfigured) },
+                        { id: 'BITHIDE' as const, label: 'BitHide (Darknode)', enabled: gatewayAvailability.bithideEnabled !== false, live: Boolean(gatewayAvailability.bithideConfigured) },
                         { id: 'DIRECT_USDT' as const, label: 'Wallet USDT Directa', enabled: true, live: true }
                       ] as const
                     )
@@ -557,7 +568,7 @@ export const StoreModal: React.FC = () => {
                           <span className="truncate">{gw.label}</span>
                           {gw.id !== 'DIRECT_USDT' && (
                             <span
-                              title={gw.live ? 'API Secret configurada (Live)' : 'Habilitada (Secret pendiente / Directo USDT)'}
+                              title={gw.live ? 'Conexión Directa Activa' : 'Pago USDT Directo'}
                               className={`w-1.5 h-1.5 rounded-sm shrink-0 ml-1 ${gw.live ? 'bg-emerald-400' : 'bg-amber-400'}`}
                             />
                           )}
@@ -595,7 +606,7 @@ export const StoreModal: React.FC = () => {
                   {/* Authoritative Destination Wallet */}
                   <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
                     <div className="flex items-center justify-between text-[10px] text-emerald-400 font-semibold">
-                      <span>Destino Bóveda USDT ({usdtNetwork})</span>
+                      <span>{isOwner ? `Destino Bóveda USDT (${usdtNetwork})` : `Dirección USDT de Depósito (${usdtNetwork})`}</span>
                       <span>Ingreso Directo</span>
                     </div>
                     <div className="flex items-center justify-between font-mono text-[10px] text-amber-300">
@@ -617,7 +628,7 @@ export const StoreModal: React.FC = () => {
                       <label className="text-[10px] text-slate-300 font-semibold uppercase tracking-wider">
                         TXID / Hash o Referencia Factura:
                       </label>
-                      {payoutConfig.vmTestModeEnabled !== false && (
+                      {isOwner && payoutConfig.vmTestModeEnabled !== false && (
                         <button
                           type="button"
                           onClick={handleGenerateVmTestTxid}
@@ -634,7 +645,7 @@ export const StoreModal: React.FC = () => {
                         setUsdtTxHash(e.target.value);
                         setCheckoutError(null);
                       }}
-                      placeholder="Pega el TXID real o genera uno de prueba..."
+                      placeholder={isOwner ? 'Pega el TXID real o genera uno de prueba...' : 'Pega el TXID / Hash de tu transferencia USDT...'}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-emerald-300 focus:outline-none focus:border-emerald-400"
                     />
                   </div>
@@ -645,7 +656,7 @@ export const StoreModal: React.FC = () => {
                 <div className="mt-3 p-3.5 rounded-xl bg-slate-900 border border-cyan-500/30 text-xs space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-200 font-bold">
-                      PayPal {payoutConfig.paypalMode || 'BUSINESS'} REST API v2
+                      PayPal Checkout Seguro
                     </span>
                     <span
                       className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
@@ -654,16 +665,22 @@ export const StoreModal: React.FC = () => {
                           : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                       }`}
                     >
-                      {gatewayAvailability.paypalConfigured
-                        ? `CONECTADO (${(gatewayAvailability.paypalEnvironment || 'sandbox').toUpperCase()})`
-                        : 'MODO PRUEBA VM'}
+                      {isOwner
+                        ? gatewayAvailability.paypalConfigured
+                          ? `CONECTADO (${(gatewayAvailability.paypalEnvironment || 'sandbox').toUpperCase()})`
+                          : 'MODO PRUEBA VM'
+                        : gatewayAvailability.paypalConfigured
+                        ? 'ACTIVO'
+                        : 'DISPONIBLE'}
                     </span>
                   </div>
-                  <div className="text-slate-400 text-[11px]">
-                    Liquidación hacia comerciante: <span className="text-amber-400 font-mono">{payoutConfig.paypalEmail}</span>
-                  </div>
+                  {isOwner && payoutConfig.paypalEmail && (
+                    <div className="text-slate-400 text-[11px]">
+                      Liquidación hacia comerciante: <span className="text-amber-400 font-mono">{payoutConfig.paypalEmail}</span>
+                    </div>
+                  )}
                   <div className="text-[11px] text-slate-400 leading-relaxed">
-                    Pulsa <strong className="text-amber-300">Crear Factura (PAYPAL_BUSINESS)</strong> abajo para generar la orden oficial Orders v2 con enlace de pago PayPal o capturar directamente en entorno VM.
+                    Pulsa <strong className="text-amber-300">Crear Factura (PAYPAL_BUSINESS)</strong> abajo para generar la orden oficial de pago PayPal{isOwner ? ' o capturar directamente en entorno VM.' : ' y completar tu recarga.'}
                   </div>
                 </div>
               )}
@@ -672,7 +689,7 @@ export const StoreModal: React.FC = () => {
                 <div className="mt-3 p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs space-y-1">
                   <div className="text-slate-300 font-semibold">Billetera 1-Toque vía On-Ramp ({cardOnRamp})</div>
                   <div className="text-slate-400 text-[11px]">
-                    Apple Pay / Google Pay liquidado automáticamente en USDT a tu bóveda.
+                    Apple Pay / Google Pay acreditado en segundos en tu cuenta.
                   </div>
                 </div>
               )}
@@ -680,9 +697,15 @@ export const StoreModal: React.FC = () => {
               {selectedMethod === 'bank_wire' && (
                 <div className="mt-3 p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs space-y-1">
                   <div className="text-slate-300 font-semibold">Transferencia SWIFT / SEPA Internacional</div>
-                  <div className="text-slate-400 text-[11px]">
-                    Cuenta Receptora: <span className="text-amber-400 font-mono">{payoutConfig.bankIbanSwift}</span>
-                  </div>
+                  {isOwner ? (
+                    <div className="text-slate-400 text-[11px]">
+                      Cuenta Receptora: <span className="text-amber-400 font-mono">{payoutConfig.bankIbanSwift || 'Sin IBAN'}</span>
+                    </div>
+                  ) : (
+                    <div className="text-slate-400 text-[11px]">
+                      Instrucciones bancarias generadas al confirmar la orden.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -746,7 +769,7 @@ export const StoreModal: React.FC = () => {
                   {liveOrder && (
                     <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2 text-[11px]">
                       <div className="flex items-center justify-between">
-                        <span className="text-slate-400">Orden DB: <strong className="text-slate-200 font-mono">#{liveOrder.id.slice(-8)}</strong></span>
+                        <span className="text-slate-400">Referencia: <strong className="text-slate-200 font-mono">#{liveOrder.id.slice(-8)}</strong></span>
                         <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px]">
                           {liveOrder.status}
                         </span>
@@ -814,12 +837,14 @@ export const StoreModal: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <button
-                  onClick={() => setIsBiometricModalOpen(true)}
-                  className="text-[10px] text-cyan-300 hover:text-cyan-100 underline underline-offset-2"
-                >
-                  Configurar
-                </button>
+                {isOwner && (
+                  <button
+                    onClick={() => setIsBiometricModalOpen(true)}
+                    className="text-[10px] text-cyan-300 hover:text-cyan-100 underline underline-offset-2"
+                  >
+                    Configurar
+                  </button>
+                )}
               </div>
             </div>
 
@@ -830,8 +855,8 @@ export const StoreModal: React.FC = () => {
                 <span className="font-mono-numbers text-slate-200">{currentRate.symbol}{convertedPrice}</span>
               </div>
               <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Liquidación Directa a Bóveda</span>
-                <span className="font-mono-numbers text-emerald-400">{resolvedGatewayProvider} → USDT</span>
+                <span>{isOwner ? 'Liquidación Directa a Bóveda' : 'Procesamiento de Pago'}</span>
+                <span className="font-mono-numbers text-emerald-400">{resolvedGatewayProvider}</span>
               </div>
               <div className="flex items-center justify-between text-sm font-bold text-slate-100 pt-1 border-t border-slate-800/60">
                 <span>Total a Pagar</span>
@@ -873,7 +898,9 @@ export const StoreModal: React.FC = () => {
 
               <div className="flex flex-col items-center gap-1.5 text-center">
                 <p className="text-[10px] text-slate-500">
-                  Paso 2: Confirmación TXID Anti-Replay + Acreditación inmediata en BD y Libro de Bóveda
+                  {isOwner
+                    ? 'Paso 2: Confirmación TXID Anti-Replay + Acreditación inmediata en BD y Libro de Bóveda'
+                    : 'Paso 2: Confirmación TXID Anti-Replay y acreditación inmediata en tu cuenta'}
                 </p>
                 <button
                   type="button"

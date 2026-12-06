@@ -188,6 +188,27 @@
         "plisioEnabled": {
           "type": "boolean"
         },
+        "coinpaymentsEnabled": {
+          "type": "boolean"
+        },
+        "shkeeperEnabled": {
+          "type": "boolean"
+        },
+        "blockonomicsEnabled": {
+          "type": "boolean"
+        },
+        "mixpayEnabled": {
+          "type": "boolean"
+        },
+        "paykassaEnabled": {
+          "type": "boolean"
+        },
+        "bithideEnabled": {
+          "type": "boolean"
+        },
+        "noKycAccountsCount": {
+          "type": "number"
+        },
         "noKycMode": {
           "type": "boolean"
         },

@@ -32,7 +32,10 @@ import {
   CoinTransferRecord,
   DirectoryPlayer,
   EconomyConfig,
-  PlayerVisibilityConfig
+  PlayerVisibilityConfig,
+  TransferAllowanceInfo,
+  VaultTransferRecord,
+  NoKycUsdtGatewayId
 } from '../types';
 import { logVmExperience, installGlobalErrorTelemetry } from '../utils/telemetry';
 import { COIN_TIERS } from '../data/coinTiers';
@@ -83,6 +86,8 @@ interface GameContextType {
   ) => Promise<{ ok: boolean; message: string }>;
   authToken: string | null;
   isOwner: boolean;
+  canTransferCoins: boolean;
+  transferAllowance: TransferAllowanceInfo | null;
   isDemoAccount: boolean;
   isRealAccountActive: boolean;
   loginUser: (email: string) => void;
@@ -164,18 +169,39 @@ interface GameContextType {
   isAdminUnlocked: boolean;
   setIsAdminUnlocked: (unlocked: boolean) => void;
 
-  // Dynamic Vault Margins & Economics (70% House / 30% Player Reserve / 20% Withdrawal Fee / 5% Transfer Fee)
+  // Dynamic Vault Margins & Economics (70% House / 30% Player Reserve / 20% Withdrawal Fee / 5% Transfer Fee + D/W/M Transfer Caps)
   vaultRetentionRate: number;
   playerPrizeRate: number;
   redemptionFeeRate: number;
   transferFeeRate: number;
-  updateVaultMargins: (retentionRate: number, feeRate: number, transferFeeRate?: number) => void;
+  transferLimitDailyPct: number;
+  transferLimitWeeklyPct: number;
+  transferLimitMonthlyPct: number;
+  updateVaultMargins: (
+    retentionRate: number,
+    feeRate: number,
+    transferFeeRate?: number,
+    limits?: { dailyPct: number; weeklyPct: number; monthlyPct: number }
+  ) => void;
   vaultEconomics: VaultSplitEconomics;
 
-  // Multi-Player P2P Transfers, Directory & Currency Exchange
+  // Multi-Player P2P Transfers, Directory & Owner Vault Transfers
   directoryPlayers: DirectoryPlayer[];
   transfersHistory: CoinTransferRecord[];
+  vaultTransfers: VaultTransferRecord[];
   refreshTransfersAndDirectory: () => Promise<void>;
+  fetchVaultTransfers: () => Promise<void>;
+  setUserTransferPermission: (targetEmail: string, canTransferCoins: boolean) => Promise<{ ok: boolean; message: string }>;
+  executeVaultTransfer: (params: {
+    targetType: 'USER' | 'USDT_WALLET';
+    targetUserIdentifier?: string;
+    targetUsdtWallet?: string;
+    usdtNetwork?: UsdtNetwork;
+    gatewayProvider?: NoKycUsdtGatewayId | 'DIRECT_VAULT';
+    noKycAccountId?: string;
+    amountUSD: number;
+    note?: string;
+  }) => Promise<{ ok: boolean; message: string; record?: VaultTransferRecord }>;
   transferCoinsToPlayer: (params: {
     recipientEmail: string;
     amountCoins: number;
@@ -313,22 +339,22 @@ export const DEMO_INITIAL_COINS = 6250;
 export const DEMO_INITIAL_USD = 5000;
 
 const INITIAL_PAYOUT_CONFIG: PayoutDestinationConfig = {
-  merchantName: 'AetherVault Gaming Ltd. (Bóveda Principal USDT / BTC)',
+  merchantName: 'AetherVault Gaming Ltd.',
   usdtTrc20Address: 'TRX7xQ8z99E10vP44aZ88yQw3901bLkVaether',
   usdtErc20Address: '0x742d35Cc6634C0532925a3b844Bc454e4438f44e',
   usdtBep20Address: '0x742d35Cc6634C0532925a3b844Bc454e4438f44e',
   btcAddress: 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh',
   binancePayId: '',
-  paypalEmail: 'cobros@aethervault.io',
+  paypalEmail: '',
   paypalMode: 'BUSINESS',
   cardGatewayProvider: 'NOWPAYMENTS_CARD_TO_CRYPTO',
   primarySettlementRail: 'USDT',
-  bankIbanSwift: 'ES76 2100 0418 4502 0005 1332 (SWIFT: CAIXESBBXXX)',
-  bankAccountHolder: 'AetherVault Operaciones Internacionales',
-  stripeAccountId: 'acct_1NvAether89234',
+  bankIbanSwift: '',
+  bankAccountHolder: '',
+  stripeAccountId: '',
   autoForwardToWallet: true,
   autoConvertToUsdt: true,
-  vmTestModeEnabled: true,
+  vmTestModeEnabled: false,
   maxVmTesters: 10
 };
 
@@ -459,6 +485,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [username, setUsername] = useState<string>('');
   const [preferredPayoutMethod, setPreferredPayoutMethod] = useState<'USDT' | 'PAYPAL'>('USDT');
   const [preferredPayoutAddress, setPreferredPayoutAddress] = useState<string>('');
+  const [canTransferCoins, setCanTransferCoins] = useState<boolean>(false);
+  const [transferAllowance, setTransferAllowance] = useState<TransferAllowanceInfo | null>(null);
   const [isOwnerAuthenticated, setIsOwnerAuthenticated] = useState<boolean>(false);
   const [isSessionChecking, setIsSessionChecking] = useState<boolean>(true);
 
@@ -493,6 +521,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isActive: boolean;
             isDemoIsolated: boolean;
             coinsBalance: number;
+            canTransferCoins?: boolean;
             preferredPayoutMethod?: 'USDT' | 'PAYPAL';
             preferredPayoutAddress?: string;
           };
@@ -503,6 +532,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUsername('');
           setPreferredPayoutMethod('USDT');
           setPreferredPayoutAddress('');
+          setCanTransferCoins(false);
+          setTransferAllowance(null);
           setIsOwnerAuthenticated(false);
           setAuthToken(null);
           try {
@@ -519,6 +550,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setPreferredPayoutMethod(data.user.preferredPayoutMethod === 'PAYPAL' ? 'PAYPAL' : 'USDT');
         setPreferredPayoutAddress(data.user.preferredPayoutAddress || '');
         const ownerAuth = data.user.role === 'OWNER' && data.user.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+        setCanTransferCoins(Boolean(ownerAuth || data.user.canTransferCoins));
         setIsOwnerAuthenticated(ownerAuth);
         if (typeof data.user.coinsBalance === 'number') {
           setCoins(data.user.coinsBalance);
@@ -599,6 +631,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           persistAuthToken(data.token);
         }
         setUserEmail(OWNER_EMAIL);
+        setCanTransferCoins(true);
         setIsOwnerAuthenticated(true);
         try {
           localStorage.setItem(STORAGE_KEY_USER_EMAIL, OWNER_EMAIL);
@@ -612,11 +645,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           category: 'AUTH_EVENT',
           gameName: 'ADMIN_VAULT',
           severity: 'INFO',
-          summary: 'Administrador autenticado correctamente mediante verificación scrypt SQL.'
+          summary: 'Administrador autenticado correctamente.'
         });
         addNotification(
-          'Sesión de Propietario Cifrada Verificada',
-          `Bienvenido ${OWNER_EMAIL}. Bóveda del Dueño y Auditoría de Servidor desbloqueadas con token HMAC-SHA256.`,
+          'Sesión de Propietario Verificada',
+          `Bienvenido ${OWNER_EMAIL}. Bóveda del Dueño y controles maestros desbloqueados.`,
           'security'
         );
         return true;
@@ -624,31 +657,17 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const errData = (await res.json().catch(() => ({}))) as { error?: string };
       soundFx.playClick();
-      logVmExperience({
-        userEmail: OWNER_EMAIL,
-        category: 'AUTH_EVENT',
-        gameName: 'ADMIN_VAULT',
-        severity: 'WARN',
-        summary: `Fallo de autenticación de propietario (HTTP ${res.status}).`
-      });
       addNotification(
         res.status === 429 ? 'Bloqueo de Seguridad Activo' : 'Clave Maestra Inválida',
-        errData.error || 'La clave ingresada no coincide con los registros cifrados en SQL.',
+        errData.error || 'La clave ingresada no es correcta.',
         'security'
       );
       return false;
     } catch {
       soundFx.playClick();
-      logVmExperience({
-        userEmail: OWNER_EMAIL,
-        category: 'API_ERROR',
-        gameName: 'ADMIN_VAULT',
-        severity: 'ERROR',
-        summary: 'No se pudo contactar /api/auth/login para validar credenciales del propietario.'
-      });
       addNotification(
         'Servidor de Autenticación No Disponible',
-        'Asegúrate de que el servidor backend esté activo para validar la clave en la base de datos SQL.',
+        'Asegúrate de que el servidor backend esté activo para validar tu sesión.',
         'security'
       );
       return false;
@@ -849,18 +868,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           displayName: string;
           coinsBalance: number;
           isActive?: boolean;
+          canTransferCoins?: boolean;
           preferredPayoutMethod?: 'USDT' | 'PAYPAL';
           preferredPayoutAddress?: string;
         };
       };
       if (!res.ok || !data.user) {
-        return { ok: false, error: data.error || 'No se pudo completar el registro en SQLite.' };
+        return { ok: false, error: data.error || 'No se pudo completar el registro.' };
       }
       if (data.token) persistAuthToken(data.token);
       setUserEmail(data.user.email);
       setUsername(data.user.username || '');
       setPreferredPayoutMethod(data.user.preferredPayoutMethod === 'PAYPAL' ? 'PAYPAL' : 'USDT');
       setPreferredPayoutAddress(data.user.preferredPayoutAddress || '');
+      setCanTransferCoins(Boolean(data.user.canTransferCoins));
       setIsOwnerAuthenticated(false);
       setCoins(data.user.coinsBalance ?? 0);
       setHasConfirmedRealDeposit(Boolean(data.user.isActive));
@@ -877,13 +898,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       soundFx.playWinFanfare();
       addNotification(
-        'Usuario Creado en SQLite',
-        `¡Bienvenido ${data.user.displayName}! Tu método de cobro (${data.user.preferredPayoutMethod || params.preferredPayoutMethod}) quedó guardado.`,
+        'Cuenta Creada Exitosamente',
+        `¡Bienvenido ${data.user.displayName}! Tu método de cobro (${data.user.preferredPayoutMethod || params.preferredPayoutMethod}) quedó registrado.`,
         'success'
       );
       return { ok: true, user: data.user };
     } catch {
-      return { ok: false, error: 'Error de red contactando al servidor SQLite de registro.' };
+      return { ok: false, error: 'Error de red contactando al servidor de registro.' };
     }
   };
 
@@ -922,7 +943,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       soundFx.playBiometricSuccess();
       addNotification(
         'Método de Cobro Actualizado',
-        data.message || `Tu preferencia de cobro quedó guardada en SQLite (${method}).`,
+        data.message || `Tu preferencia de cobro quedó guardada (${method}).`,
         'success'
       );
       return { ok: true, message: data.message || 'Método de cobro guardado.' };
@@ -953,9 +974,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           email: string;
           username?: string;
           displayName: string;
+          role?: 'OWNER' | 'DEMO' | 'PLAYER';
           coinsBalance: number;
           isActive: boolean;
           isDemoIsolated: boolean;
+          canTransferCoins?: boolean;
           preferredPayoutMethod?: 'USDT' | 'PAYPAL';
           preferredPayoutAddress?: string;
         };
@@ -968,7 +991,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUsername(data.user.username || '');
       setPreferredPayoutMethod(data.user.preferredPayoutMethod === 'PAYPAL' ? 'PAYPAL' : 'USDT');
       setPreferredPayoutAddress(data.user.preferredPayoutAddress || '');
-      setIsOwnerAuthenticated(false);
+      const ownerMatch =
+        data.user.role === 'OWNER' && data.user.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+      setCanTransferCoins(Boolean(ownerMatch || data.user.canTransferCoins));
+      setIsOwnerAuthenticated(ownerMatch);
       setCoins(typeof data.user.coinsBalance === 'number' ? data.user.coinsBalance : 0);
       const activeReal = Boolean(data.user.isActive && !data.user.isDemoIsolated);
       setHasConfirmedRealDeposit(activeReal);
@@ -977,7 +1003,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         localStorage.setItem(STORAGE_KEY_USER_EMAIL, data.user.email);
-        localStorage.setItem('aethervault_owner_auth_v1', 'false');
+        localStorage.setItem('aethervault_owner_auth_v1', ownerMatch ? 'true' : 'false');
         localStorage.setItem(STORAGE_KEY_COINS, String(data.user.coinsBalance ?? 0));
         localStorage.setItem('aethervault_real_deposit_v1', activeReal ? 'true' : 'false');
       } catch {
@@ -1065,6 +1091,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsername('');
     setPreferredPayoutMethod('USDT');
     setPreferredPayoutAddress('');
+    setCanTransferCoins(false);
+    setTransferAllowance(null);
+    setVaultTransfers([]);
     setIsOwnerAuthenticated(false);
     persistAuthToken(null);
     try {
@@ -1106,7 +1135,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     oxapayConfigured: false,
     plisioEnabled: true,
     plisioConfigured: false,
-    secretsDeferred: true,
+    coinpaymentsEnabled: true,
+    coinpaymentsConfigured: false,
+    shkeeperEnabled: true,
+    shkeeperConfigured: false,
+    blockonomicsEnabled: true,
+    blockonomicsConfigured: false,
+    mixpayEnabled: true,
+    mixpayConfigured: false,
+    paykassaEnabled: true,
+    paykassaConfigured: false,
+    bithideEnabled: true,
+    bithideConfigured: false,
+    noKycAccountsCount: 0,
+    secretsDeferred: false,
     paypalConfigured: false,
     paypalEnvironment: 'sandbox',
     activeOnRamp: 'NOWPAYMENTS_FIAT',
@@ -1180,7 +1222,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshPayoutConfigFromServer = useCallback(async () => {
     try {
-      const res = await fetch('/api/payments/usdt-config');
+      const res = await fetch('/api/payments/usdt-config', {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined
+      });
       if (res.ok) {
         const serverCfg = (await res.json()) as Partial<PayoutDestinationConfig> & {
           gatewayAvailability?: GatewayPublicAvailability;
@@ -1204,6 +1248,15 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setVaultRetentionRate(econCfg.vaultRetentionPct);
           setRedemptionFeeRate(econCfg.redemptionFeePct);
           setTransferFeeRate(econCfg.transferFeePct);
+          if (typeof econCfg.transferLimitDailyPct === 'number') {
+            setTransferLimitDailyPct(econCfg.transferLimitDailyPct);
+          }
+          if (typeof econCfg.transferLimitWeeklyPct === 'number') {
+            setTransferLimitWeeklyPct(econCfg.transferLimitWeeklyPct);
+          }
+          if (typeof econCfg.transferLimitMonthlyPct === 'number') {
+            setTransferLimitMonthlyPct(econCfg.transferLimitMonthlyPct);
+          }
           try {
             localStorage.setItem('aethervault_retention_rate_v1', String(econCfg.vaultRetentionPct));
             localStorage.setItem('aethervault_fee_rate_v1', String(econCfg.redemptionFeePct));
@@ -1216,7 +1269,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore offline fallback
     }
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
     installGlobalErrorTelemetry(() => userEmail);
@@ -1301,7 +1354,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           {
             id: 'msg_2',
             senderEmail: OWNER_EMAIL,
-            senderName: 'Soporte Bóveda AetherVault',
+            senderName: 'Soporte AetherVault',
             isAdmin: true,
             message: 'Hola Carlos, estamos verificando el Hash en la red TRON. En cuanto confirme 12 bloques se acreditará de forma automática a tu cuenta.',
             timestamp: Date.now() - 3600000 * 2
@@ -1330,7 +1383,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           {
             id: 'msg_4',
             senderEmail: OWNER_EMAIL,
-            senderName: 'Administrador de Bóveda',
+            senderName: 'Soporte Oficial',
             isAdmin: true,
             message: '¡Excelente! El panel de soporte está totalmente operativo. Puedes enviar tickets, modificar tu clave y diagnosticar pagos con Hash.',
             timestamp: Date.now() - 900000
@@ -1402,18 +1455,34 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   });
 
+  const [transferLimitDailyPct, setTransferLimitDailyPct] = useState<number>(20);
+  const [transferLimitWeeklyPct, setTransferLimitWeeklyPct] = useState<number>(50);
+  const [transferLimitMonthlyPct, setTransferLimitMonthlyPct] = useState<number>(100);
+
   const playerPrizeRate = Math.max(0, 100 - vaultRetentionRate);
 
-  const updateVaultMargins = (newRetention: number, newFee: number, newTransferFee?: number) => {
+  const updateVaultMargins = (
+    newRetention: number,
+    newFee: number,
+    newTransferFee?: number,
+    limits?: { dailyPct: number; weeklyPct: number; monthlyPct: number }
+  ) => {
     const clampedRetention = Math.min(95, Math.max(50, newRetention));
     const clampedFee = Math.min(50, Math.max(5, newFee));
     const clampedTransferFee = Math.min(
       25,
       Math.max(0, newTransferFee !== undefined ? newTransferFee : transferFeeRate)
     );
+    const nextDaily = Math.min(100, Math.max(0, limits ? limits.dailyPct : transferLimitDailyPct));
+    const nextWeekly = Math.min(100, Math.max(0, limits ? limits.weeklyPct : transferLimitWeeklyPct));
+    const nextMonthly = Math.min(100, Math.max(0, limits ? limits.monthlyPct : transferLimitMonthlyPct));
+
     setVaultRetentionRate(clampedRetention);
     setRedemptionFeeRate(clampedFee);
     setTransferFeeRate(clampedTransferFee);
+    setTransferLimitDailyPct(nextDaily);
+    setTransferLimitWeeklyPct(nextWeekly);
+    setTransferLimitMonthlyPct(nextMonthly);
     try {
       localStorage.setItem('aethervault_retention_rate_v1', String(clampedRetention));
       localStorage.setItem('aethervault_fee_rate_v1', String(clampedFee));
@@ -1424,7 +1493,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     soundFx.playCoinChime();
     addNotification(
       'Parámetros Económicos Actualizados',
-      `Casa: ${clampedRetention}%, Premios: ${100 - clampedRetention}%, Comisión Retiro: ${clampedFee}%, Transfer P2P: ${clampedTransferFee}%.`,
+      `Casa: ${clampedRetention}%, Retiro: ${clampedFee}%, Transfer P2P: ${clampedTransferFee}%, Límites D/S/M: ${nextDaily}% / ${nextWeekly}% / ${nextMonthly}%.`,
       'security'
     );
     if (isOwner && authToken) {
@@ -1437,15 +1506,36 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({
           vaultRetentionPct: clampedRetention,
           redemptionFeePct: clampedFee,
-          transferFeePct: clampedTransferFee
+          transferFeePct: clampedTransferFee,
+          transferLimitDailyPct: nextDaily,
+          transferLimitWeeklyPct: nextWeekly,
+          transferLimitMonthlyPct: nextMonthly
         })
       }).catch(() => {});
     }
   };
 
-  // Multi-Player P2P Transfers & Directory State
+  // Multi-Player P2P Transfers, Directory & Owner Vault Transfers State
   const [directoryPlayers, setDirectoryPlayers] = useState<DirectoryPlayer[]>([]);
   const [transfersHistory, setTransfersHistory] = useState<CoinTransferRecord[]>([]);
+  const [vaultTransfers, setVaultTransfers] = useState<VaultTransferRecord[]>([]);
+
+  const fetchVaultTransfers = useCallback(async () => {
+    if (!authToken || !isOwner) return;
+    try {
+      const res = await fetch('/api/admin/vault/transfers', {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { transfers?: VaultTransferRecord[] };
+        if (Array.isArray(data.transfers)) {
+          setVaultTransfers(data.transfers);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [authToken, isOwner]);
 
   const refreshTransfersAndDirectory = useCallback(async () => {
     if (!authToken) return;
@@ -1464,11 +1554,27 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setVaultRetentionRate(dirData.economyConfig.vaultRetentionPct);
           setRedemptionFeeRate(dirData.economyConfig.redemptionFeePct);
           setTransferFeeRate(dirData.economyConfig.transferFeePct);
+          if (typeof dirData.economyConfig.transferLimitDailyPct === 'number') {
+            setTransferLimitDailyPct(dirData.economyConfig.transferLimitDailyPct);
+          }
+          if (typeof dirData.economyConfig.transferLimitWeeklyPct === 'number') {
+            setTransferLimitWeeklyPct(dirData.economyConfig.transferLimitWeeklyPct);
+          }
+          if (typeof dirData.economyConfig.transferLimitMonthlyPct === 'number') {
+            setTransferLimitMonthlyPct(dirData.economyConfig.transferLimitMonthlyPct);
+          }
         }
       }
       if (trfRes.ok) {
-        const trfData = (await trfRes.json()) as { transfers?: CoinTransferRecord[] };
+        const trfData = (await trfRes.json()) as {
+          transfers?: CoinTransferRecord[];
+          allowance?: TransferAllowanceInfo;
+        };
         if (Array.isArray(trfData.transfers)) setTransfersHistory(trfData.transfers);
+        if (trfData.allowance) {
+          setTransferAllowance(trfData.allowance);
+          setCanTransferCoins(Boolean(trfData.allowance.isOwner || trfData.allowance.canTransfer));
+        }
       }
     } catch {
       // ignore offline
@@ -1480,6 +1586,91 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void refreshTransfersAndDirectory();
     }
   }, [authToken, refreshTransfersAndDirectory]);
+
+  useEffect(() => {
+    if (authToken && isOwner) {
+      void fetchVaultTransfers();
+    }
+  }, [authToken, isOwner, fetchVaultTransfers]);
+
+  const setUserTransferPermission = async (
+    targetEmail: string,
+    allowed: boolean
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!isOwner || !authToken) {
+      return { ok: false, message: 'Solo el administrador autorizado puede asignar permisos de transferencia.' };
+    }
+    try {
+      const res = await fetch('/api/admin/users/transfer-permission', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ email: targetEmail, canTransferCoins: allowed })
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, message: data.error || 'No se pudo actualizar el permiso de transferencia.' };
+      }
+      soundFx.playCoinChime();
+      addNotification(
+        allowed ? 'Transferencias Habilitadas' : 'Transferencias Bloqueadas',
+        data.message || `Permiso de transferencia actualizado para ${targetEmail}.`,
+        'security'
+      );
+      void refreshTransfersAndDirectory();
+      void refreshRedemptionsFromServer();
+      return { ok: true, message: data.message || 'Permiso actualizado.' };
+    } catch {
+      return { ok: false, message: 'Error de red actualizando permiso de transferencia.' };
+    }
+  };
+
+  const executeVaultTransfer = async (params: {
+    targetType: 'USER' | 'USDT_WALLET';
+    targetUserIdentifier?: string;
+    targetUsdtWallet?: string;
+    usdtNetwork?: UsdtNetwork;
+    gatewayProvider?: NoKycUsdtGatewayId | 'DIRECT_VAULT';
+    noKycAccountId?: string;
+    amountUSD: number;
+    note?: string;
+  }): Promise<{ ok: boolean; message: string; record?: VaultTransferRecord }> => {
+    if (!isOwner || !authToken) {
+      return { ok: false, message: 'Solo trabajofino52@gmail.com puede transferir fondos desde la Bóveda.' };
+    }
+    try {
+      const res = await fetch('/api/admin/vault/transfer', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify(params)
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        record?: VaultTransferRecord;
+      };
+      if (!res.ok || !data.ok || !data.record) {
+        const msg = data.error || 'No se pudo ejecutar la transferencia desde la Bóveda.';
+        addNotification('Transferencia de Bóveda Rechazada', msg, 'security');
+        return { ok: false, message: msg };
+      }
+      setVaultTransfers(prev => [data.record!, ...prev]);
+      soundFx.playWinFanfare();
+      confetti({ particleCount: 70, spread: 60 });
+      addNotification('Transferencia desde Bóveda Completada', data.message || 'Envío registrado.', 'success');
+      void refreshTransfersAndDirectory();
+      void refreshRedemptionsFromServer();
+      return { ok: true, message: data.message || 'Transferencia ejecutada.', record: data.record };
+    } catch {
+      return { ok: false, message: 'Error de red enviando transferencia desde la Bóveda.' };
+    }
+  };
 
   const transferCoinsToPlayer = async (params: {
     recipientEmail: string;
@@ -1515,11 +1706,16 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error?: string;
         transfer?: CoinTransferRecord;
         senderBalanceCoins?: number;
+        allowance?: TransferAllowanceInfo;
       };
       if (!res.ok || !data.ok || !data.transfer) {
         const errMsg = data.error || 'No se pudo completar la transferencia.';
         addNotification('Transferencia Rechazada', errMsg, 'security');
         return { ok: false, message: errMsg };
+      }
+
+      if (data.allowance) {
+        setTransferAllowance(data.allowance);
       }
 
       if (typeof data.senderBalanceCoins === 'number') {
@@ -1536,7 +1732,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         timestamp: data.transfer.createdAt,
         type: 'COIN_TRANSFER',
         title: `Transferencia P2P -> ${data.transfer.recipientName}`,
-        description: `Enviaste ${data.transfer.grossCoins.toLocaleString()} mo (Comisión Casino ${data.transfer.feePct}%: ${data.transfer.feeCoins} mo | Neto: ${data.transfer.netCoins.toLocaleString()} mo).`,
+        description: `Enviaste ${data.transfer.grossCoins.toLocaleString()} mo (Comisión ${data.transfer.feePct}%: ${data.transfer.feeCoins} mo | Neto: ${data.transfer.netCoins.toLocaleString()} mo).`,
         amountCoins: -data.transfer.grossCoins,
         amountUSD: -data.transfer.usdEquivalent,
         status: 'COMPLETED',
@@ -1718,7 +1914,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const PROMO_CODES: Record<string, { coins: number; label: string }> = {
       'AETHER2026': { coins: 100, label: 'Bono Bienvenida VIP 2026' },
-      'DUENO70': { coins: 200, label: 'Cortesía de la Bóveda del Dueño' },
+      'DUENO70': { coins: 200, label: 'Cortesía Oficial VIP' },
       'VIPLUCKY': { coins: 50, label: 'Fortuna de Casino' },
       'DEBIAN13': { coins: 150, label: 'Bono Especial Servidor Debian' }
     };
@@ -1769,7 +1965,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: 'msg_2',
       sender: 'Sofia Crypto',
       level: 28,
-      text: 'Retiro de 240 USDT aprobado por la bóveda con el 20% de comisión exacto.',
+      text: 'Retiro de 240 USDT aprobado y liquidado al instante.',
       timestamp: Date.now() - 120000,
       badge: 'Pro Trader'
     },
@@ -1785,7 +1981,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: 'msg_4',
       sender: 'Sistema AetherVault',
       level: 100,
-      text: '🔒 Sala E2EE activa con verificación Provably-Fair SHA-256. 70% Bóveda / 30% Fondo de Premios.',
+      text: '🔒 Sala E2EE activa con verificación Provably-Fair SHA-256.',
       timestamp: Date.now() - 30000,
       isSystem: true
     }
@@ -2185,12 +2381,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Broadcast announcement in live chat
     const broadcastMsg: ChatMessage = {
       id: 'msg_sys_airdrop_' + Date.now(),
-      sender: 'SISTEMA BÓVEDA',
+      sender: 'SISTEMA OFICIAL',
       level: 100,
       text: `🎁 [AIRDROP OFICIAL]: La administración envió un regalo de ${amountCoins} monedas a ${targetLabel} (Motivo: "${reason}"). ¡Total distribuido: ${totalDistributed.toLocaleString()} monedas!`,
       timestamp: Date.now(),
       isSystem: true,
-      badge: '👑 Admin Vault'
+      badge: '👑 Oficial'
     };
     setChatMessages(prev => [broadcastMsg, ...prev]);
 
@@ -2226,7 +2422,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       timestamp: Date.now(),
       type: 'ARENA_REWARD',
       title: `Ajuste Administrativo: ${amountDelta >= 0 ? '+' : ''}${amountDelta} monedas`,
-      description: `${reason}. Saldo actualizado por el propietario de la bóveda.`,
+      description: `${reason}. Saldo actualizado por la administración.`,
       amountCoins: amountDelta,
       status: 'COMPLETED',
       txHash: generateTxHash({ delta: amountDelta, reason, time: Date.now() }),
@@ -2314,7 +2510,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (nextActive) {
         const broadcast: ChatMessage = {
           id: 'msg_hh_toggle_' + Date.now(),
-          sender: 'SISTEMA BÓVEDA',
+          sender: 'SISTEMA OFICIAL',
           level: 100,
           text: `🔥 [HORA LOCA ACTIVADA]: ¡Multiplicador de ${updated.multiplier}x en ganancias activo para ${updated.gameSection === 'ALL_GAMES' ? 'todos los juegos' : updated.gameSection}!`,
           timestamp: Date.now(),
@@ -2395,8 +2591,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     .reduce((acc, t) => acc + (t.amountUSD || 0), 1850);
 
   const withdrawnUSD = adminWithdrawals.reduce((acc, w) => acc + w.amountUSD, 0);
+  const vaultDisbursedUSD = vaultTransfers.reduce((acc, t) => acc + Number(t.amountUSD || 0), 0);
 
-  const availableBalanceUSD = Math.max(0, grossRevenueUSD - withdrawnUSD);
+  const availableBalanceUSD = Math.max(0, Math.round((grossRevenueUSD - withdrawnUSD - vaultDisbursedUSD) * 100) / 100);
 
   const totalCoinsSold = transactions
     .filter(t => t.type === 'RECHARGE')
@@ -2508,7 +2705,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isRealAccountActive) {
       addNotification(
         'Cuenta Real Pendiente de Activación',
-        'Las cuentas reales se activan únicamente tras confirmar el primer depósito en la Bóveda.',
+        'Las cuentas reales se activan únicamente tras confirmar tu primer depósito.',
         'security'
       );
       return false;
@@ -2520,7 +2717,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (coinsToRedeem > maxAllowed30Pct) {
       addNotification(
         'Límite Máximo de Retiro: 30%',
-        `Por política de liquidez, solo puedes retirar hasta el 30% de tu saldo (${maxAllowed30Pct.toLocaleString()} monedas) y requiere autorización de ${OWNER_EMAIL}.`,
+        `Por política de liquidez, solo puedes retirar hasta el 30% de tu saldo (${maxAllowed30Pct.toLocaleString()} monedas) y requiere aprobación de administración.`,
         'security'
       );
       return false;
@@ -2569,7 +2766,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           timestamp: Date.now(),
           type: 'REDEMPTION_REQUEST',
           title: `Solicitud de Canje (Máx 30%): ${coinsToRedeem} Monedas ($${createdReq.netUSD.toFixed(2)} USD Netos)`,
-          description: `Retiro verificado en BD dentro del límite 30% con ${redemptionFeeRate}% de comisión ($${createdReq.feeUSD.toFixed(2)} USD). En Espera de Autorización de ${OWNER_EMAIL}.`,
+          description: `Retiro verificado dentro del límite 30% con ${redemptionFeeRate}% de comisión ($${createdReq.feeUSD.toFixed(2)} USD). Pendiente de aprobación.`,
           amountCoins: -coinsToRedeem,
           amountUSD: createdReq.netUSD,
           status: 'PENDING',
@@ -2579,7 +2776,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setTransactions(prev => [tx, ...prev]);
         addNotification(
           'Solicitud de Retiro Enviada (Tope 30%)',
-          `Se reservaron ${coinsToRedeem} monedas ($${createdReq.netUSD.toFixed(2)} USD netos). En Espera de Autorización manual de ${OWNER_EMAIL}.`,
+          `Se reservaron ${coinsToRedeem} monedas ($${createdReq.netUSD.toFixed(2)} USD netos). Pendiente de autorización oficial.`,
           'info'
         );
         return true;
@@ -2590,8 +2787,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const grossUSD = coinsToRedeem * 0.8;
     const feeRateFraction = redemptionFeeRate / 100;
-    const feeUSD = Math.round(grossUSD * feeRateFraction * 100) / 100; // Dynamic commission to Owner's Vault
-    const netUSD = Math.round(grossUSD * (1 - feeRateFraction) * 100) / 100; // Net payout to player
+    const feeUSD = Math.round(grossUSD * feeRateFraction * 100) / 100;
+    const netUSD = Math.round(grossUSD * (1 - feeRateFraction) * 100) / 100;
 
     const txHash = generateTxHash({
       redemption: true,
@@ -2631,7 +2828,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       timestamp: Date.now(),
       type: 'REDEMPTION_REQUEST',
       title: `Solicitud de Canje (Máx 30%): ${coinsToRedeem} Monedas ($${netUSD.toFixed(2)} USD Netos)`,
-      description: `Retiro con ${redemptionFeeRate}% de comisión ($${feeUSD.toFixed(2)} USD) retenida para la Bóveda. En Espera de Autorización de ${OWNER_EMAIL}`,
+      description: `Retiro con ${redemptionFeeRate}% de comisión ($${feeUSD.toFixed(2)} USD). Pendiente de aprobación.`,
       amountCoins: -coinsToRedeem,
       amountUSD: netUSD,
       status: 'PENDING',
@@ -2642,7 +2839,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     addNotification(
       'Solicitud de Canje Enviada',
-      `Se descontaron ${coinsToRedeem} monedas. En Espera de Autorización manual por ${OWNER_EMAIL}. Monto neto: $${netUSD.toFixed(2)} USD.`,
+      `Se descontaron ${coinsToRedeem} monedas. En espera de validación administrativa. Monto neto: $${netUSD.toFixed(2)} USD.`,
       'info'
     );
     return true;
@@ -2650,7 +2847,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const approveRedemptionRequest = async (requestId: string): Promise<boolean> => {
     if (!isOwner || userEmail.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
-      addNotification('Acceso Restringido', `Solo el Administrador (${OWNER_EMAIL}) puede autorizar canjes.`, 'security');
+      addNotification('Acceso Restringido', 'Solo el Administrador autorizado puede aprobar canjes.', 'security');
       return false;
     }
 
@@ -2842,7 +3039,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const newMsg: TicketMessage = {
       id: 'msg_' + now,
       senderEmail: asAdmin ? OWNER_EMAIL : userEmail,
-      senderName: asAdmin ? 'Administrador Bóveda' : (character.name || userEmail.split('@')[0]),
+      senderName: asAdmin ? 'Soporte Oficial' : (character.name || userEmail.split('@')[0]),
       isAdmin: asAdmin,
       message: text.trim(),
       timestamp: now
@@ -3059,11 +3256,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (res.ok && data.ok) {
           soundFx.playBiometricSuccess();
           addNotification(
-            'Contraseña Actualizada (scrypt BD)',
-            data.message || 'Tu nueva contraseña ha sido cifrada con scrypt en la base de datos.',
+            'Contraseña Actualizada',
+            data.message || 'Tu nueva contraseña ha sido actualizada con éxito.',
             'security'
           );
-          return { success: true, message: data.message || 'Contraseña actualizada y protegida con scrypt.' };
+          return { success: true, message: data.message || 'Contraseña actualizada correctamente.' };
         }
         if (res.status === 400 || res.status === 401 || res.status === 403) {
           return { success: false, message: data.error || 'No fue posible verificar tu contraseña actual.' };
@@ -3076,7 +3273,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isOwner) {
       return {
         success: false,
-        message: 'Conecta tu sesión de Propietario con tu token HMAC-SHA256 para cambiar la clave en la base de datos SQL.'
+        message: 'Inicia sesión con tu cuenta de Propietario para actualizar tu contraseña.'
       };
     }
 
@@ -3275,7 +3472,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Compute character rank title from level
   const computeTitle = (totalLevels: number): string => {
     if (totalLevels < 10) return 'Iniciado Cibernético';
-    if (totalLevels < 25) return 'Guardián de Bóveda';
+    if (totalLevels < 25) return 'Guardián Aether';
     if (totalLevels < 50) return 'Comandante Aether';
     if (totalLevels < 85) return 'Gran Maestro Cripto';
     return 'Soberano Arcano Legendario';
@@ -3614,7 +3811,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             error?: string;
           };
           if (!createRes.ok || !createData.order) {
-            return { ok: false, error: createData.error || 'No se pudo generar la orden en la bóveda USDT.' };
+            return { ok: false, error: createData.error || 'No se pudo generar la orden de compra.' };
           }
           targetOrderId = createData.order.id;
           resolvedWallet = createData.order.destinationUsdtWallet;
@@ -3623,7 +3820,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const effectiveTx =
           cleanTx ||
           (paymentMethod !== 'crypto_usdt'
-            ? `VM-TEST-${Date.now()}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`
+            ? `PAY-${Date.now()}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`
             : '');
 
         if (!effectiveTx) {
@@ -3662,7 +3859,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           timestamp: Date.now(),
           type: 'RECHARGE',
           title: `Compra (${usedGateway} / ${usdtNetwork}) - ${tier.name}`,
-          description: `Liquidado a bóveda USDT (${settledWallet.slice(0, 12)}...): +${tier.coins} monedas ($${tier.priceUSD} USD vía ${usedGateway})`,
+          description: `Pago acreditado (${settledWallet.slice(0, 12)}...): +${tier.coins} monedas ($${tier.priceUSD} USD vía ${usedGateway})`,
           amountCoins: tier.coins,
           amountUSD: tier.priceUSD,
           paymentMethod,
@@ -3964,6 +4161,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatePayoutPreference,
         authToken,
         isOwner,
+        canTransferCoins: Boolean(isOwner || canTransferCoins),
+        transferAllowance,
         isDemoAccount,
         isRealAccountActive,
         loginUser,
@@ -4014,11 +4213,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         playerPrizeRate,
         redemptionFeeRate,
         transferFeeRate,
+        transferLimitDailyPct,
+        transferLimitWeeklyPct,
+        transferLimitMonthlyPct,
         updateVaultMargins,
         vaultEconomics,
         directoryPlayers,
         transfersHistory,
+        vaultTransfers,
         refreshTransfersAndDirectory,
+        fetchVaultTransfers,
+        setUserTransferPermission,
+        executeVaultTransfer,
         transferCoinsToPlayer,
         capturePayPalOrder,
         redemptionRequests,

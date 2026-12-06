@@ -218,14 +218,14 @@ export const CharacterProgression: React.FC = () => {
                 Canjear Monedas por Dinero Real
               </span>
               <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-                20% Fee Bóveda
+                Comisión 20%
               </span>
             </div>
             <h3 className="text-base font-bold text-slate-100">
               Solicitud de Retiro a Cripto USDT o Banco
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Convierte tus monedas ganadas en USD reales ($0.80/moneda). Se deduce automáticamente un <strong className="text-amber-300">20% de comisión para la Bóveda del Dueño</strong>, y el 80% restante es transferido previa autorización exclusiva del administrador.
+              Convierte tus monedas ganadas en USD reales ($0.80/moneda). Se deduce automáticamente un <strong className="text-amber-300">20% de comisión de servicio</strong>, y el 80% restante es transferido previa autorización exclusiva del administrador.
             </p>
           </div>
           <button

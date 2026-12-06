@@ -114,7 +114,7 @@ export const RedemptionModal: React.FC<{ isOpen: boolean; onClose: () => void }>
                 Cuenta Demo Aislada ($5,000 USD Virtuales)
               </h4>
               <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
-                El saldo de prueba de <strong>gokudemo</strong> ({coins.toLocaleString()} monedas = ${(coins * 0.8).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD) es exclusivo para verificar los 50 juegos y está estrictamente aislado de las cuentas con dinero real.
+                El saldo de prueba de <strong>gokudemo</strong> ({coins.toLocaleString()} monedas = ${(coins * 0.8).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD) es exclusivo para probar los juegos disponibles y está estrictamente aislado de las cuentas con dinero real.
               </p>
             </div>
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400 text-left space-y-1">
@@ -152,7 +152,7 @@ export const RedemptionModal: React.FC<{ isOpen: boolean; onClose: () => void }>
                 Cuenta Real Pendiente de Confirmación de Depósito
               </h4>
               <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
-                Para habilitar retiros en <strong>USDT (predeterminado)</strong>, PayPal o banco, la cuenta debe activarse primero confirmando al menos un depósito en la Bóveda.
+                Para habilitar retiros en <strong>USDT (predeterminado)</strong>, PayPal o banco, la cuenta debe activarse primero confirmando al menos un depósito en la plataforma.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
@@ -189,11 +189,11 @@ export const RedemptionModal: React.FC<{ isOpen: boolean; onClose: () => void }>
               ¡Solicitud de Canje Enviada!
             </h4>
             <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
-              Tu solicitud de retiro por <strong>${netPercentUSD.toFixed(2)} USD</strong> (descontando el {redemptionFeeRate}% de comisión para la Bóveda) ha sido registrada.
+              Tu solicitud de retiro por <strong>${netPercentUSD.toFixed(2)} USD</strong> (descontando el {redemptionFeeRate}% de comisión por servicio de retiro) ha sido registrada.
             </p>
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-amber-300 flex items-center justify-center gap-1.5">
               <Clock className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>Pendiente de autorización por el <strong>Administrador de Bóveda</strong></span>
+              <span>Pendiente de autorización por el <strong>Administrador</strong></span>
             </div>
           </div>
         ) : (
@@ -260,7 +260,7 @@ export const RedemptionModal: React.FC<{ isOpen: boolean; onClose: () => void }>
               <div className="flex items-center justify-between text-rose-400 font-mono tabular-nums">
                 <span className="flex items-center gap-1">
                   <span>Comisión Automática del {redemptionFeeRate}%:</span>
-                  <span className="text-[10px] text-slate-500 font-sans">(Va a Bóveda del Dueño)</span>
+                  <span className="text-[10px] text-slate-500 font-sans">(Comisión de servicio)</span>
                 </span>
                 <span className="font-bold">-${feePercentUSD.toFixed(2)} USD</span>
               </div>
@@ -353,7 +353,7 @@ export const RedemptionModal: React.FC<{ isOpen: boolean; onClose: () => void }>
             <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200/90 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                <strong>Regla de Seguridad:</strong> Únicamente el <strong>Administrador de Bóveda</strong> tiene la potestad de autorizar y liberar el pago. Se cobrará en automático el {redemptionFeeRate}% de comisión directo a la Bóveda.
+                <strong>Regla de Seguridad:</strong> Únicamente el <strong>Administrador</strong> tiene la potestad de autorizar y liberar el pago. Se aplicará el {redemptionFeeRate}% de comisión por servicio de retiro.
               </span>
             </div>
 

@@ -9,9 +9,12 @@ import { auth } from '../lib/firebase';
 import {
   BtcpayWebhookEventRecord,
   CardGatewayProvider,
+  NoKycUsdtGatewayId,
   OnRampProvider,
   PrimarySettlementRail,
+  UsdtNetwork,
   VaultGatewayApisConfig,
+  VaultNoKycAccount,
   VirtualCardBrand
 } from '../types';
 import {
@@ -27,11 +30,13 @@ import {
   ListChecks,
   Lock,
   Play,
+  PlusCircle,
   QrCode,
   RefreshCw,
   Server,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Wallet,
   Webhook,
   Zap
@@ -49,6 +54,9 @@ export const VaultConfigPanel: React.FC = () => {
     vaultRetentionRate,
     redemptionFeeRate,
     transferFeeRate,
+    transferLimitDailyPct,
+    transferLimitWeeklyPct,
+    transferLimitMonthlyPct,
     addNotification
   } = useGame();
 
@@ -65,6 +73,13 @@ export const VaultConfigPanel: React.FC = () => {
     cryptomus: { enabled: true, merchantId: '', paymentApiKey: '', payoutApiKey: '' },
     oxapay: { enabled: true, merchantApiKey: '', payoutApiKey: '', sandbox: true },
     plisio: { enabled: true, secretKey: '', sandbox: true },
+    coinpayments: { enabled: true, publicKey: '', privateKey: '', ipnSecret: '', sandbox: true },
+    shkeeper: { enabled: true, serverUrl: '', apiKey: '', payoutAddress: '' },
+    blockonomics: { enabled: true, apiKey: '', xpubOrAddress: '' },
+    mixpay: { enabled: true, clientId: '', clientSecret: '', settlementAsset: 'USDT' },
+    paykassa: { enabled: true, shopId: '', shopPassword: '', apiId: '', apiPassword: '' },
+    bithide: { enabled: true, serverUrl: '', apiKey: '', initiatorWallet: '' },
+    noKycAccounts: [],
     paypal: {
       enabled: false,
       environment: 'sandbox',
@@ -108,10 +123,71 @@ export const VaultConfigPanel: React.FC = () => {
   const [isSavingVaultApis, setIsSavingVaultApis] = useState(false);
   const [isSavingAll, setIsSavingAll] = useState(false);
   const [testingGateway, setTestingGateway] = useState<
-    'btcpay' | 'nowpayments' | 'coingate' | 'cryptomus' | 'oxapay' | 'plisio' | 'paypal' | null
+    | 'btcpay'
+    | 'nowpayments'
+    | 'coingate'
+    | 'cryptomus'
+    | 'oxapay'
+    | 'plisio'
+    | 'coinpayments'
+    | 'shkeeper'
+    | 'blockonomics'
+    | 'mixpay'
+    | 'paykassa'
+    | 'bithide'
+    | 'paypal'
+    | null
   >(null);
   const [vaultFeedback, setVaultFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [copiedPaypalWebhook, setCopiedPaypalWebhook] = useState(false);
+
+  // Multi-Account No-KYC USDT Manager Form State
+  const [newAccGateway, setNewAccGateway] = useState<NoKycUsdtGatewayId>('CRYPTOMUS');
+  const [newAccLabel, setNewAccLabel] = useState('');
+  const [newAccNetwork, setNewAccNetwork] = useState<UsdtNetwork>('TRC20');
+  const [newAccMerchantOrWallet, setNewAccMerchantOrWallet] = useState('');
+  const [newAccApiKey, setNewAccApiKey] = useState('');
+  const [newAccSecretKey, setNewAccSecretKey] = useState('');
+  const [newAccNotes, setNewAccNotes] = useState('');
+
+  const handleAddNoKycAccount = () => {
+    const label = newAccLabel.trim() || `${newAccGateway} ${newAccNetwork} #${(vaultApis.noKycAccounts?.length || 0) + 1}`;
+    const nextAcc: VaultNoKycAccount = {
+      id: `nokyc_acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      gateway: newAccGateway,
+      accountLabel: label,
+      merchantOrWalletId: newAccMerchantOrWallet.trim(),
+      usdtNetwork: newAccNetwork,
+      enabled: true,
+      apiKey: newAccApiKey.trim() || undefined,
+      secretKey: newAccSecretKey.trim() || undefined,
+      notes: newAccNotes.trim() || undefined
+    };
+    setVaultApis(v => ({
+      ...v,
+      noKycAccounts: [...(v.noKycAccounts || []), nextAcc]
+    }));
+    setNewAccLabel('');
+    setNewAccMerchantOrWallet('');
+    setNewAccApiKey('');
+    setNewAccSecretKey('');
+    setNewAccNotes('');
+    soundFx.playClick();
+  };
+
+  const handleToggleNoKycAccount = (id: string) => {
+    setVaultApis(v => ({
+      ...v,
+      noKycAccounts: (v.noKycAccounts || []).map(acc => (acc.id === id ? { ...acc, enabled: !acc.enabled } : acc))
+    }));
+  };
+
+  const handleRemoveNoKycAccount = (id: string) => {
+    setVaultApis(v => ({
+      ...v,
+      noKycAccounts: (v.noKycAccounts || []).filter(acc => acc.id !== id)
+    }));
+  };
 
   // --- Encrypted Withdrawal / Settlement Accounts State (USDT / BTC / PayPal / IBAN) ---
   const [trc20, setTrc20] = useState(payoutConfig.usdtTrc20Address);
@@ -393,6 +469,13 @@ export const VaultConfigPanel: React.FC = () => {
       cryptomus: { ...vaultApis.cryptomus, enabled: true },
       oxapay: { ...vaultApis.oxapay, enabled: true },
       plisio: { ...vaultApis.plisio, enabled: true },
+      coinpayments: { ...(vaultApis.coinpayments || { publicKey: '', privateKey: '', ipnSecret: '', sandbox: true }), enabled: true },
+      shkeeper: { ...(vaultApis.shkeeper || { serverUrl: '', apiKey: '', payoutAddress: '' }), enabled: true },
+      blockonomics: { ...(vaultApis.blockonomics || { apiKey: '', xpubOrAddress: '' }), enabled: true },
+      mixpay: { ...(vaultApis.mixpay || { clientId: '', clientSecret: '', settlementAsset: 'USDT' }), enabled: true },
+      paykassa: { ...(vaultApis.paykassa || { shopId: '', shopPassword: '', apiId: '', apiPassword: '' }), enabled: true },
+      bithide: { ...(vaultApis.bithide || { serverUrl: '', apiKey: '', initiatorWallet: '' }), enabled: true },
+      noKycAccounts: (vaultApis.noKycAccounts || []).map(acc => ({ ...acc, enabled: true })),
       secretsDeferred: true
     };
     setVaultApis(nextApis);
@@ -431,11 +514,11 @@ export const VaultConfigPanel: React.FC = () => {
         setVaultFeedback({
           ok: true,
           message:
-            'Pasarelas No-KYC (Cryptomus, OxaPay, Plisio, BTCPay, NOWPayments, CoinGate), On-Ramps y Tarjetas guardadas en bóveda AES-256-GCM (sin exigir secrets pendientes).'
+            'Las 12 pasarelas No-KYC USDT, cuentas adicionales, On-Ramps y tarjetas se guardaron en bóveda AES-256-GCM (sin exigir secrets pendientes).'
         });
         addNotification(
           'VaultConfigPanel Actualizado',
-          'Pasarelas No-KYC y configuración guardadas de forma segura.',
+          'Las 12 pasarelas No-KYC y cuentas USDT fueron guardadas de forma segura.',
           'success'
         );
       } else {
@@ -449,7 +532,20 @@ export const VaultConfigPanel: React.FC = () => {
   };
 
   const handleTestGatewayApi = async (
-    target: 'btcpay' | 'nowpayments' | 'coingate' | 'cryptomus' | 'oxapay' | 'plisio' | 'paypal'
+    target:
+      | 'btcpay'
+      | 'nowpayments'
+      | 'coingate'
+      | 'cryptomus'
+      | 'oxapay'
+      | 'plisio'
+      | 'coinpayments'
+      | 'shkeeper'
+      | 'blockonomics'
+      | 'mixpay'
+      | 'paykassa'
+      | 'bithide'
+      | 'paypal'
   ) => {
     if (!authToken) return;
     setTestingGateway(target);
@@ -690,10 +786,10 @@ export const VaultConfigPanel: React.FC = () => {
               <div className="space-y-1">
                 <div className="font-bold text-emerald-300 flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>Pasarelas No-KYC Activas · Valores Secret Opcionales (Ponlos Después)</span>
+                  <span>12 Pasarelas USDT No-KYC + Multi-Cuentas · Secrets Opcionales (Ponlos Después)</span>
                 </div>
                 <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Puedes activar <strong>Cryptomus</strong>, <strong>OxaPay</strong>, <strong>Plisio</strong>, <strong>BTCPay Server</strong>, <strong>NOWPayments</strong> y <strong>CoinGate</strong> sin KYC y dejar cualquier campo Secret o API Key vacío por ahora. Todo se guarda cifrado en SQLite y Firestore.
+                  Activa las <strong>12 pasarelas USDT No-KYC</strong> (Cryptomus, OxaPay, Plisio, BTCPay, NOWPayments, CoinGate, CoinPayments, SHKeeper, Blockonomics, MixPay, Paykassa y BitHide) más múltiples cuentas personalizadas de bóveda y deja cualquier API Key o Secret vacío por ahora. Todo se cifra con AES-256-GCM en SQLite.
                 </p>
               </div>
               <button
@@ -1399,6 +1495,433 @@ export const VaultConfigPanel: React.FC = () => {
                 <p className="text-[10px] text-slate-400 leading-relaxed">
                   Soporta USDT TRC-20/BEP-20, BTC, LTC y Monero (XMR) directo sin KYC del comprador.
                 </p>
+              </div>
+            </div>
+
+            {/* 2B. 6 Additional No-KYC USDT Gateways */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* CoinPayments */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">7. CoinPayments No-KYC</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.coinpayments ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.coinpayments ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, coinpayments: { ...v.coinpayments, enabled: !v.coinpayments?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.coinpayments?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.coinpayments?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('coinpayments')}
+                      disabled={testingGateway === 'coinpayments'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'coinpayments' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={vaultApis.coinpayments?.publicKey || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, coinpayments: { ...v.coinpayments, publicKey: e.target.value } }))}
+                  placeholder="Public Key (opcional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.coinpayments?.privateKey || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, coinpayments: { ...v.coinpayments, privateKey: e.target.value } }))}
+                  placeholder="Private Key (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.coinpayments?.ipnSecret || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, coinpayments: { ...v.coinpayments, ipnSecret: e.target.value } }))}
+                  placeholder="IPN Secret (opcional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+
+              {/* SHKeeper */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">8. SHKeeper (Self-Hosted 0%)</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.shkeeper ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.shkeeper ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, shkeeper: { ...v.shkeeper, enabled: !v.shkeeper?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.shkeeper?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.shkeeper?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('shkeeper')}
+                      disabled={testingGateway === 'shkeeper'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'shkeeper' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="url"
+                  value={vaultApis.shkeeper?.serverUrl || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, shkeeper: { ...v.shkeeper, serverUrl: e.target.value } }))}
+                  placeholder="https://shkeeper.bingo3030.com"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.shkeeper?.apiKey || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, shkeeper: { ...v.shkeeper, apiKey: e.target.value } }))}
+                  placeholder="API Key SHKeeper (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="text"
+                  value={vaultApis.shkeeper?.payoutAddress || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, shkeeper: { ...v.shkeeper, payoutAddress: e.target.value } }))}
+                  placeholder="Wallet USDT de liquidación"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+
+              {/* Blockonomics */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">9. Blockonomics Direct</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.blockonomics ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.blockonomics ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, blockonomics: { ...v.blockonomics, enabled: !v.blockonomics?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.blockonomics?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.blockonomics?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('blockonomics')}
+                      disabled={testingGateway === 'blockonomics'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'blockonomics' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="password"
+                  value={vaultApis.blockonomics?.apiKey || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, blockonomics: { ...v.blockonomics, apiKey: e.target.value } }))}
+                  placeholder="API Key Blockonomics (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="text"
+                  value={vaultApis.blockonomics?.xpubOrAddress || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, blockonomics: { ...v.blockonomics, xpubOrAddress: e.target.value } }))}
+                  placeholder="xPub / Dirección USDT/BTC Bóveda"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+
+              {/* MixPay */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">10. MixPay Multi-Chain USDT</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.mixpay ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.mixpay ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, mixpay: { ...v.mixpay, enabled: !v.mixpay?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.mixpay?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.mixpay?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('mixpay')}
+                      disabled={testingGateway === 'mixpay'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'mixpay' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={vaultApis.mixpay?.clientId || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, mixpay: { ...v.mixpay, clientId: e.target.value } }))}
+                  placeholder="Client / Payee UUID (opcional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.mixpay?.clientSecret || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, mixpay: { ...v.mixpay, clientSecret: e.target.value } }))}
+                  placeholder="Client Secret (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="text"
+                  value={vaultApis.mixpay?.settlementAsset || 'USDT'}
+                  onChange={e => setVaultApis(v => ({ ...v, mixpay: { ...v.mixpay, settlementAsset: e.target.value } }))}
+                  placeholder="Asset liquidación (USDT)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+
+              {/* Paykassa */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">11. Paykassa USDT SCI/API</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.paykassa ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.paykassa ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, paykassa: { ...v.paykassa, enabled: !v.paykassa?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.paykassa?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.paykassa?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('paykassa')}
+                      disabled={testingGateway === 'paykassa'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'paykassa' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={vaultApis.paykassa?.shopId || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, paykassa: { ...v.paykassa, shopId: e.target.value } }))}
+                  placeholder="Shop ID / API ID (opcional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.paykassa?.shopPassword || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, paykassa: { ...v.paykassa, shopPassword: e.target.value } }))}
+                  placeholder="Shop Secret (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.paykassa?.apiPassword || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, paykassa: { ...v.paykassa, apiPassword: e.target.value } }))}
+                  placeholder="API Payout Password (opcional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+
+              {/* BitHide */}
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold text-slate-100">12. BitHide Dark-Vault USDT</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${vaultApiFlags.bithide ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-slate-900 text-slate-400 border-slate-700'}`}>
+                      {vaultApiFlags.bithide ? 'OK' : 'Secret opcional'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setVaultApis(v => ({ ...v, bithide: { ...v.bithide, enabled: !v.bithide?.enabled } }))}
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${vaultApis.bithide?.enabled ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900 text-slate-400 border-slate-700'}`}
+                    >
+                      {vaultApis.bithide?.enabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTestGatewayApi('bithide')}
+                      disabled={testingGateway === 'bithide'}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-bold"
+                    >
+                      {testingGateway === 'bithide' ? '...' : 'Probar'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="url"
+                  value={vaultApis.bithide?.serverUrl || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, bithide: { ...v.bithide, serverUrl: e.target.value } }))}
+                  placeholder="https://bithide-node.local:8443"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={vaultApis.bithide?.apiKey || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, bithide: { ...v.bithide, apiKey: e.target.value } }))}
+                  placeholder="API Key BitHide (ponlo después)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="text"
+                  value={vaultApis.bithide?.initiatorWallet || ''}
+                  onChange={e => setVaultApis(v => ({ ...v, bithide: { ...v.bithide, initiatorWallet: e.target.value } }))}
+                  placeholder="Wallet Initiator USDT"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+              </div>
+            </div>
+
+            {/* 2C. Multi-Account No-KYC USDT Processor Vault */}
+            <div className="p-5 rounded-2xl bg-slate-950/90 border border-cyan-500/35 space-y-4 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-cyan-300 flex items-center gap-2">
+                    <Wallet className="w-4 h-4" />
+                    Múltiples Cuentas USDT No-KYC de Bóveda ({(vaultApis.noKycAccounts || []).length})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Registra cuentas adicionales por pasarela (ej. Cryptomus Cuenta #2 TRC-20, OxaPay Backup BEP-20, SHKeeper TON). Si aún no tienes API Key o Secret, déjalos vacíos y presiona GUARDA TODO.
+                  </p>
+                </div>
+              </div>
+
+              {(vaultApis.noKycAccounts || []).length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {(vaultApis.noKycAccounts || []).map(acc => (
+                    <div
+                      key={acc.id}
+                      className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-100 truncate">{acc.accountLabel}</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
+                            {acc.gateway} · {acc.usdtNetwork}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono truncate">
+                          {acc.merchantOrWalletId || 'Wallet/Merchant pendiente'} · {acc.secretKey ? 'Secret guardado' : 'Secret pendiente'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleNoKycAccount(acc.id)}
+                          className={`px-2 py-1 rounded text-[10px] font-black border ${
+                            acc.enabled
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                          }`}
+                        >
+                          {acc.enabled ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveNoKycAccount(acc.id)}
+                          className="p-1.5 rounded bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-500/30"
+                          title="Eliminar cuenta"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80">
+                <select
+                  value={newAccGateway}
+                  onChange={e => setNewAccGateway(e.target.value as NoKycUsdtGatewayId)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-bold"
+                >
+                  <option value="CRYPTOMUS">Cryptomus</option>
+                  <option value="OXAPAY">OxaPay</option>
+                  <option value="PLISIO">Plisio</option>
+                  <option value="BTCPAY_SERVER">BTCPay Server</option>
+                  <option value="NOWPAYMENTS">NOWPayments</option>
+                  <option value="COINGATE">CoinGate</option>
+                  <option value="COINPAYMENTS">CoinPayments</option>
+                  <option value="SHKEEPER">SHKeeper</option>
+                  <option value="BLOCKONOMICS">Blockonomics</option>
+                  <option value="MIXPAY">MixPay</option>
+                  <option value="PAYKASSA">Paykassa</option>
+                  <option value="BITHIDE">BitHide</option>
+                </select>
+                <select
+                  value={newAccNetwork}
+                  onChange={e => setNewAccNetwork(e.target.value as UsdtNetwork)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-bold"
+                >
+                  <option value="TRC20">USDT TRC-20</option>
+                  <option value="ERC20">USDT ERC-20</option>
+                  <option value="BEP20">USDT BEP-20</option>
+                  <option value="POLYGON">USDT Polygon</option>
+                  <option value="SOL">USDT Solana</option>
+                  <option value="TON">USDT TON</option>
+                  <option value="ARBITRUM">USDT Arbitrum</option>
+                </select>
+                <input
+                  type="text"
+                  value={newAccLabel}
+                  onChange={e => setNewAccLabel(e.target.value)}
+                  placeholder="Nombre cuenta (ej. Cryptomus Bóveda #2)"
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100"
+                />
+                <input
+                  type="text"
+                  value={newAccMerchantOrWallet}
+                  onChange={e => setNewAccMerchantOrWallet(e.target.value)}
+                  placeholder="Wallet USDT o Merchant ID"
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <input
+                  type="password"
+                  value={newAccApiKey}
+                  onChange={e => setNewAccApiKey(e.target.value)}
+                  placeholder="API Key (opcional / después)"
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={newAccSecretKey}
+                    onChange={e => setNewAccSecretKey(e.target.value)}
+                    placeholder="Secret Key (opcional)"
+                    className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 font-mono min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddNoKycAccount}
+                    className="px-3 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black flex items-center gap-1 shrink-0"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>Agregar</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2276,6 +2799,9 @@ export const VaultConfigPanel: React.FC = () => {
                   redemptionFeePct: redemptionFeeRate,
                   transferFeePct: transferFeeRate,
                   maxWithdrawalRatioPct: 30,
+                  transferLimitDailyPct: transferLimitDailyPct ?? 0,
+                  transferLimitWeeklyPct: transferLimitWeeklyPct ?? 0,
+                  transferLimitMonthlyPct: transferLimitMonthlyPct ?? 0,
                   updatedAt: Date.now(),
                   updatedBy: OWNER_EMAIL
                 }

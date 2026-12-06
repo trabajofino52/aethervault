@@ -24,8 +24,7 @@ import {
   Coins,
   User,
   Wallet,
-  CreditCard,
-  Database
+  CreditCard
 } from 'lucide-react';
 import { soundFx } from '../utils/audio';
 
@@ -143,7 +142,7 @@ export const AuthModal: React.FC = () => {
 
     if (isOwnerTarget) {
       if (!inputPassword.trim()) {
-        setAuthError('Ingresa tu clave de propietario para autenticar en la base de datos SQL.');
+        setAuthError('Ingresa tu clave de propietario para autenticar en el servidor.');
         passwordInputRef.current?.focus();
         return;
       }
@@ -154,7 +153,7 @@ export const AuthModal: React.FC = () => {
         setIsAuthModalOpen(false);
         setInputPassword('');
       } else {
-        setAuthError('Clave incorrecta o bloqueo temporal activo. Verifica tu clave en la bóveda SQL.');
+        setAuthError('Clave incorrecta o bloqueo temporal activo.');
       }
     } else if (isDemoTarget) {
       if (!inputPassword.trim()) {
@@ -172,7 +171,7 @@ export const AuthModal: React.FC = () => {
       }
     } else if (isVmTesterTarget) {
       if (!inputPassword.trim()) {
-        setAuthError(`Ingresa la contraseña de prueba VM (${VM_TESTER_DEFAULT_PASS}).`);
+        setAuthError('Ingresa la contraseña de la cuenta auxiliar.');
         return;
       }
       setIsVerifying(true);
@@ -182,7 +181,7 @@ export const AuthModal: React.FC = () => {
         setIsAuthModalOpen(false);
         setInputPassword('');
       } else {
-        setAuthError(result.error || 'No se pudo iniciar sesión como tester VM.');
+        setAuthError(result.error || 'No se pudo iniciar sesión en la cuenta auxiliar.');
       }
     } else if (isLegacyPresetTarget) {
       loginUser(cleanEmail);
@@ -316,7 +315,7 @@ export const AuthModal: React.FC = () => {
       setIsAuthModalOpen(false);
       setInputPassword('');
     } else {
-      setAuthError(result.error || 'Error conectando tester VM.');
+      setAuthError(result.error || 'Error conectando cuenta auxiliar.');
     }
   };
 
@@ -356,7 +355,7 @@ export const AuthModal: React.FC = () => {
               <h3 className="text-base font-bold text-slate-100 font-display flex items-center gap-2">
                 <span>Control de Sección de Usuario</span>
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/30">
-                  SQL Seguro
+                  Acceso Privado
                 </span>
               </h3>
               <p className="text-xs text-slate-400">
@@ -407,7 +406,7 @@ export const AuthModal: React.FC = () => {
               ) : userEmail.endsWith('@vm.aethervault.local') ? (
                 <span className="text-[11px] font-bold text-cyan-300 bg-cyan-950/80 border border-cyan-500/40 px-2 py-0.5 rounded-md shrink-0 flex items-center gap-1">
                   <Users className="w-3 h-3" />
-                  Tester VM
+                  Cuenta Auxiliar
                 </span>
               ) : isRegisteredEmailPlayer ? (
                 <span
@@ -430,8 +429,8 @@ export const AuthModal: React.FC = () => {
               <form onSubmit={handleSavePayoutPref} className="pt-2 mt-2 border-t border-slate-800/80 space-y-2">
                 <div className="flex items-center justify-between text-[10px]">
                   <span className="uppercase tracking-wider font-bold text-emerald-300 flex items-center gap-1">
-                    <Database className="w-3 h-3" />
-                    Método de Cobro Guardado (SQLite)
+                    <Wallet className="w-3 h-3" />
+                    Método de Cobro Guardado
                   </span>
                   <div className="flex items-center gap-1">
                     <button
@@ -486,7 +485,7 @@ export const AuthModal: React.FC = () => {
               <p className="text-[11px] text-slate-400 leading-relaxed flex-1">
                 {isOwner ? (
                   <span className="text-emerald-400">
-                    Acceso completo a Bóveda del Dueño, pasarelas USDT/PayPal y bitácora SQLite.
+                    Acceso completo a Bóveda del Dueño, pasarelas USDT/PayPal y bitácora de auditoría.
                   </span>
                 ) : isDemoAccount || userEmail.endsWith('@vm.aethervault.local') ? (
                   <span className="text-purple-300">
@@ -494,11 +493,11 @@ export const AuthModal: React.FC = () => {
                   </span>
                 ) : isRegisteredEmailPlayer ? (
                   <span className="text-emerald-300">
-                    Tu cuenta está guardada en SQLite. Compra monedas en la Tienda para acreditarlas al instante.
+                    Tu cuenta está verificada. Compra monedas en la Tienda para acreditarlas al instante.
                   </span>
                 ) : (
                   <span className="text-amber-300">
-                    Crea tu usuario para guardar tu saldo en SQLite y definir tu pago USDT o PayPal.
+                    Crea tu usuario para guardar tu saldo y definir tu pago USDT o PayPal.
                   </span>
                 )}
               </p>
@@ -559,7 +558,7 @@ export const AuthModal: React.FC = () => {
           {authModalMode === 'REGISTER' ? (
             <form onSubmit={handleRegisterSubmit} className="space-y-3">
               <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">
-                Crea tu usuario en SQLite y elige tu método de cobro preferido (<strong>USDT</strong> o <strong>PayPal</strong>) para recibir tus retiros.
+                Crea tu usuario y elige tu método de cobro preferido (<strong>USDT</strong> o <strong>PayPal</strong>) para recibir tus retiros.
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -761,7 +760,7 @@ export const AuthModal: React.FC = () => {
                 <Coins className="w-4 h-4" />
                 <span>
                   {isVerifying
-                    ? 'Creando usuario en SQLite...'
+                    ? 'Creando usuario...'
                     : openStoreOnSuccess
                     ? 'Crear Usuario y Comprar Monedas'
                     : 'Crear Usuario'}
@@ -967,7 +966,7 @@ export const AuthModal: React.FC = () => {
                   <div className="space-y-1.5 animate-in fade-in duration-150">
                     <label className="text-[10px] uppercase tracking-wider text-cyan-400 font-bold flex items-center gap-1">
                       <KeyRound className="w-3 h-3" />
-                      <span>Contraseña Tester VM ({VM_TESTER_DEFAULT_PASS})</span>
+                      <span>Contraseña Cuenta Auxiliar</span>
                     </label>
                     <div className="relative">
                       <Lock className="w-4 h-4 text-cyan-500 absolute left-3 top-3" />
@@ -978,7 +977,7 @@ export const AuthModal: React.FC = () => {
                           setInputPassword(e.target.value);
                           setAuthError(null);
                         }}
-                        placeholder={VM_TESTER_DEFAULT_PASS}
+                        placeholder="Ingresa tu contraseña..."
                         className="w-full min-h-[42px] bg-slate-950 border border-cyan-500/50 rounded-xl pl-9 pr-9 py-2 text-xs text-cyan-200 font-mono focus:outline-none focus:border-cyan-400"
                       />
                       <button
@@ -1037,11 +1036,11 @@ export const AuthModal: React.FC = () => {
                     className="flex-1 min-h-[42px] py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 text-slate-950 font-extrabold text-xs rounded-xl shadow transition-transform active:scale-95 disabled:opacity-50"
                   >
                     {isVerifying
-                      ? 'Verificando en Base de Datos...'
+                      ? 'Verificando acceso...'
                       : isOwnerTarget
                       ? 'Verificar Clave y Desbloquear Bóveda'
                       : isVmTesterTarget
-                      ? 'Entrar como Tester VM'
+                      ? 'Entrar a la Cuenta'
                       : 'Iniciar Sesión'}
                   </button>
                   {(isOwner || isDemoAccount || isRegisteredEmailPlayer || userEmail.endsWith('@vm.aethervault.local')) && (

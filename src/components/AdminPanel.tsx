@@ -59,7 +59,9 @@ import {
   VmExperienceLog,
   VmTesterSlot,
   CardGatewayProvider,
-  PrimarySettlementRail
+  PrimarySettlementRail,
+  NoKycUsdtGatewayId,
+  UsdtNetwork
 } from '../types';
 import { VaultConfigPanel } from './VaultConfigPanel';
 import { AuditTrail } from './AuditTrail';
@@ -94,7 +96,16 @@ export const AdminPanel: React.FC = () => {
     playerPrizeRate,
     redemptionFeeRate,
     transferFeeRate,
+    transferLimitDailyPct,
+    transferLimitWeeklyPct,
+    transferLimitMonthlyPct,
     updateVaultMargins,
+    directoryPlayers,
+    vaultTransfers,
+    refreshTransfersAndDirectory,
+    fetchVaultTransfers,
+    setUserTransferPermission,
+    executeVaultTransfer,
     provablyFairHistory,
     serverMetrics,
     playerSessions,
@@ -130,6 +141,7 @@ export const AdminPanel: React.FC = () => {
     | 'vm_qa_logs'
     | 'security_hardening'
     | 'vault_split'
+    | 'vault_transfers'
     | 'server_telemetry'
     | 'destinations'
     | 'vault_apis'
@@ -410,7 +422,23 @@ export const AdminPanel: React.FC = () => {
     if (activeTab === 'executive_summary' && authToken) {
       fetchFullSummary();
     }
-  }, [activeTab, authToken, fetchSecurityStatus, fetchUsdtOrders, fetchVmExperienceLogs, fetchFullSummary]);
+    if (
+      authToken &&
+      (activeTab === 'vault_transfers' || activeTab === 'vault_split' || activeTab === 'currency_control')
+    ) {
+      void refreshTransfersAndDirectory();
+      void fetchVaultTransfers();
+    }
+  }, [
+    activeTab,
+    authToken,
+    fetchSecurityStatus,
+    fetchUsdtOrders,
+    fetchVmExperienceLogs,
+    fetchFullSummary,
+    refreshTransfersAndDirectory,
+    fetchVaultTransfers
+  ]);
 
   useEffect(() => {
     const unsubscribe = initGmailAuth(
@@ -603,17 +631,43 @@ export const AdminPanel: React.FC = () => {
   const [merchant, setMerchant] = useState(payoutConfig.merchantName);
   const [isSaved, setIsSaved] = useState(false);
 
-  // Dynamic Margins Local State
+  // Dynamic Margins & Global Transfer Caps Local State
   const [sliderRetention, setSliderRetention] = useState(vaultRetentionRate);
   const [sliderFee, setSliderFee] = useState(redemptionFeeRate);
   const [sliderTransferFee, setSliderTransferFee] = useState(transferFeeRate);
+  const [sliderDailyPct, setSliderDailyPct] = useState(transferLimitDailyPct);
+  const [sliderWeeklyPct, setSliderWeeklyPct] = useState(transferLimitWeeklyPct);
+  const [sliderMonthlyPct, setSliderMonthlyPct] = useState(transferLimitMonthlyPct);
   const [marginsSaved, setMarginsSaved] = useState(false);
+
+  // Owner Direct Vault Transfer State
+  const [vtTargetType, setVtTargetType] = useState<'USER' | 'USDT_WALLET'>('USDT_WALLET');
+  const [vtTargetUser, setVtTargetUser] = useState('');
+  const [vtUsdtWallet, setVtUsdtWallet] = useState('');
+  const [vtNetwork, setVtNetwork] = useState<UsdtNetwork>('TRC20');
+  const [vtGateway, setVtGateway] = useState<NoKycUsdtGatewayId | 'DIRECT_VAULT'>('CRYPTOMUS');
+  const [vtAmountUSD, setVtAmountUSD] = useState('100');
+  const [vtNote, setVtNote] = useState('');
+  const [isExecutingVaultTransfer, setIsExecutingVaultTransfer] = useState(false);
+  const [vtFeedback, setVtFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [p2pPermBusyEmail, setP2pPermBusyEmail] = useState<string | null>(null);
+  const [p2pPermFeedback, setP2pPermFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     setSliderRetention(vaultRetentionRate);
     setSliderFee(redemptionFeeRate);
     setSliderTransferFee(transferFeeRate);
-  }, [vaultRetentionRate, redemptionFeeRate, transferFeeRate]);
+    setSliderDailyPct(transferLimitDailyPct);
+    setSliderWeeklyPct(transferLimitWeeklyPct);
+    setSliderMonthlyPct(transferLimitMonthlyPct);
+  }, [
+    vaultRetentionRate,
+    redemptionFeeRate,
+    transferFeeRate,
+    transferLimitDailyPct,
+    transferLimitWeeklyPct,
+    transferLimitMonthlyPct
+  ]);
 
   // Withdrawal form state
   const [withdrawAmount, setWithdrawAmount] = useState<string>('500');
@@ -749,9 +803,49 @@ export const AdminPanel: React.FC = () => {
   };
 
   const handleSaveMargins = () => {
-    updateVaultMargins(sliderRetention, sliderFee, sliderTransferFee);
+    updateVaultMargins(sliderRetention, sliderFee, sliderTransferFee, {
+      dailyPct: sliderDailyPct,
+      weeklyPct: sliderWeeklyPct,
+      monthlyPct: sliderMonthlyPct
+    });
     setMarginsSaved(true);
     setTimeout(() => setMarginsSaved(false), 2500);
+  };
+
+  const handleExecuteVaultTransferSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const usd = Number(vtAmountUSD);
+    if (!Number.isFinite(usd) || usd <= 0) {
+      setVtFeedback({ ok: false, message: 'Ingresa un monto USD válido mayor a 0.' });
+      return;
+    }
+    setIsExecutingVaultTransfer(true);
+    setVtFeedback(null);
+    const res = await executeVaultTransfer({
+      targetType: vtTargetType,
+      targetUserIdentifier: vtTargetType === 'USER' ? vtTargetUser.trim() : undefined,
+      targetUsdtWallet: vtTargetType === 'USDT_WALLET' ? vtUsdtWallet.trim() : undefined,
+      usdtNetwork: vtTargetType === 'USDT_WALLET' ? vtNetwork : undefined,
+      gatewayProvider: vtGateway,
+      amountUSD: usd,
+      note: vtNote.trim() || undefined
+    });
+    setIsExecutingVaultTransfer(false);
+    setVtFeedback({ ok: res.ok, message: res.message });
+    if (res.ok) {
+      soundFx.playCoinChime();
+      setVtNote('');
+      if (vtTargetType === 'USDT_WALLET') setVtUsdtWallet('');
+    }
+  };
+
+  const handleToggleUserP2p = async (email: string, nextAllowed: boolean) => {
+    setP2pPermBusyEmail(email);
+    setP2pPermFeedback(null);
+    const res = await setUserTransferPermission(email, nextAllowed);
+    setP2pPermBusyEmail(null);
+    setP2pPermFeedback({ ok: res.ok, message: res.message });
+    if (res.ok) soundFx.playClick();
   };
 
   const handleExportCSV = () => {
@@ -980,6 +1074,7 @@ export const AdminPanel: React.FC = () => {
             { id: 'vm_qa_logs' as const, label: 'Logs QA & 10 Testers VM', icon: Activity },
             { id: 'security_hardening' as const, label: 'Seguridad App & BD', icon: Lock },
             { id: 'vault_split' as const, label: 'Economía 70% Bóveda / 30% Premios' },
+            { id: 'vault_transfers' as const, label: 'Bóveda: Envíos USDT & Permisos P2P', icon: Send },
             { id: 'server_telemetry' as const, label: 'Telemetría del Servidor & Jugadores' },
             { id: 'destinations' as const, label: 'Órdenes USDT & Destinos', icon: Wallet },
             { id: 'vault_apis' as const, label: 'VaultConfigPanel: APIs & Retiros', icon: KeyRound },
@@ -1798,7 +1893,7 @@ export const AdminPanel: React.FC = () => {
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
                     >
                       {redeemableUsers.map(u => (
-                        <option key={u.id} value={u.email}>
+                        <option key={u.id || u.email} value={u.email}>
                           {u.username ? `@${u.username} (` : ''}
                           {u.email}
                           {u.username ? ')' : ''} — Balance: {u.coinsBalance.toLocaleString()} mo | Máx 30%: {u.maxAllowed30PctCoins.toLocaleString()} mo [Cobro: {u.preferredPayoutMethod || 'USDT'}] {!u.isActive ? '[INACTIVO]' : ''}
@@ -2313,16 +2408,75 @@ export const AdminPanel: React.FC = () => {
                 </div>
               </div>
 
+              {/* Global P2P Transfer Percentage Caps (Daily / Weekly / Monthly) */}
+              <div className="pt-4 border-t border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                    Tope Global de Transferencias P2P (% del saldo del jugador · 0% = Sin Tope)
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Solo usuarios autorizados por {OWNER_EMAIL} pueden transferir
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">Límite Diario:</span>
+                      <span className="font-mono font-bold text-cyan-300">{sliderDailyPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={sliderDailyPct}
+                      onChange={e => setSliderDailyPct(Number(e.target.value))}
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">Límite Semanal:</span>
+                      <span className="font-mono font-bold text-emerald-300">{sliderWeeklyPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={sliderWeeklyPct}
+                      onChange={e => setSliderWeeklyPct(Number(e.target.value))}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">Límite Mensual:</span>
+                      <span className="font-mono font-bold text-amber-300">{sliderMonthlyPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={sliderMonthlyPct}
+                      onChange={e => setSliderMonthlyPct(Number(e.target.value))}
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="flex items-center justify-between pt-2">
                 <span className="text-[11px] text-slate-400">
-                  Fondo premios: <strong className="text-cyan-400">{100 - sliderRetention}%</strong> · Retiro: <strong className="text-emerald-400">{sliderFee}%</strong> · P2P: <strong className="text-cyan-300">{sliderTransferFee}%</strong>.
+                  Fondo premios: <strong className="text-cyan-400">{100 - sliderRetention}%</strong> · Retiro: <strong className="text-emerald-400">{sliderFee}%</strong> · P2P: <strong className="text-cyan-300">{sliderTransferFee}%</strong> · Topes D/S/M: <strong className="text-amber-300">{sliderDailyPct}%/{sliderWeeklyPct}%/{sliderMonthlyPct}%</strong>.
                 </span>
                 <button
                   onClick={handleSaveMargins}
                   className="px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 text-slate-950 font-extrabold text-xs rounded-xl shadow active:scale-95 transition-all flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>{marginsSaved ? '¡Márgenes Actualizados en Servidor!' : 'Guardar Nuevos Márgenes'}</span>
+                  <span>{marginsSaved ? '¡Márgenes y Topes Guardados!' : 'Guardar Nuevos Márgenes'}</span>
                 </button>
               </div>
             </div>
@@ -2388,6 +2542,338 @@ export const AdminPanel: React.FC = () => {
               </div>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* TAB: OWNER VAULT TRANSFERS & P2P USER PERMISSIONS */}
+      {activeTab === 'vault_transfers' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            {/* 1. Direct Vault Transfer to User or Any USDT Wallet */}
+            <form
+              onSubmit={handleExecuteVaultTransferSubmit}
+              className="p-6 rounded-3xl bg-slate-900 border border-amber-500/35 space-y-4 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div>
+                  <h2 className="text-lg font-bold text-amber-300 flex items-center gap-2">
+                    <Send className="w-5 h-5" />
+                    Transferir Fondos de Bóveda (Exclusivo {OWNER_EMAIL})
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Envía saldo desde la bóveda a cualquier usuario registrado o directamente a cualquier cartera USDT externa mediante tus pasarelas No-KYC.
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] text-slate-400 uppercase">Disponible Bóveda</div>
+                  <div className="text-base font-black text-emerald-400 font-mono">${availableBalanceUSD.toFixed(2)}</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVtTargetType('USDT_WALLET')}
+                  className={`py-2.5 px-3 rounded-xl font-bold border transition ${
+                    vtTargetType === 'USDT_WALLET'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800'
+                  }`}
+                >
+                  A Cartera USDT Externa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVtTargetType('USER')}
+                  className={`py-2.5 px-3 rounded-xl font-bold border transition ${
+                    vtTargetType === 'USER'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800'
+                  }`}
+                >
+                  A Cuenta de Usuario
+                </button>
+              </div>
+
+              {vtTargetType === 'USER' ? (
+                <div className="space-y-2">
+                  <label className="text-slate-300 font-semibold block">Usuario destino (correo o @usuario)</label>
+                  {directoryPlayers.filter(p => p.role !== 'OWNER').length > 0 && (
+                    <select
+                      value={vtTargetUser}
+                      onChange={e => setVtTargetUser(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100"
+                    >
+                      <option value="">-- Seleccionar jugador o escribir abajo --</option>
+                      {directoryPlayers
+                        .filter(p => p.role !== 'OWNER')
+                        .map(p => (
+                          <option key={p.id || p.email} value={p.email}>
+                            {p.displayName} ({p.email}) · {p.coinsBalance.toLocaleString()} monedas
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={vtTargetUser}
+                    onChange={e => setVtTargetUser(e.target.value)}
+                    placeholder="usuario@correo.com o @username"
+                    required
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-mono"
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="text-slate-300 font-semibold block">Dirección Cartera USDT Destino</label>
+                    <input
+                      type="text"
+                      value={vtUsdtWallet}
+                      onChange={e => setVtUsdtWallet(e.target.value)}
+                      placeholder="Ej. TX..., 0x..., EQ..."
+                      required
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-semibold block">Red USDT</label>
+                    <select
+                      value={vtNetwork}
+                      onChange={e => setVtNetwork(e.target.value as UsdtNetwork)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-bold"
+                    >
+                      <option value="TRC20">TRC-20 (Tron)</option>
+                      <option value="ERC20">ERC-20 (ETH)</option>
+                      <option value="BEP20">BEP-20 (BSC)</option>
+                      <option value="POLYGON">Polygon</option>
+                      <option value="SOL">Solana</option>
+                      <option value="TON">TON</option>
+                      <option value="ARBITRUM">Arbitrum</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-slate-300 font-semibold block">Pasarela / Ruta No-KYC</label>
+                  <select
+                    value={vtGateway}
+                    onChange={e => setVtGateway(e.target.value as NoKycUsdtGatewayId | 'DIRECT_VAULT')}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-bold"
+                  >
+                    <option value="DIRECT_VAULT">Bóveda Directa</option>
+                    <option value="CRYPTOMUS">Cryptomus No-KYC</option>
+                    <option value="OXAPAY">OxaPay No-KYC</option>
+                    <option value="PLISIO">Plisio No-KYC</option>
+                    <option value="BTCPAY_SERVER">BTCPay Server</option>
+                    <option value="NOWPAYMENTS">NOWPayments</option>
+                    <option value="COINGATE">CoinGate</option>
+                    <option value="COINPAYMENTS">CoinPayments</option>
+                    <option value="SHKEEPER">SHKeeper (Self-Hosted)</option>
+                    <option value="BLOCKONOMICS">Blockonomics</option>
+                    <option value="MIXPAY">MixPay</option>
+                    <option value="PAYKASSA">Paykassa</option>
+                    <option value="BITHIDE">BitHide</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-slate-300 font-semibold block">
+                    Monto USD {Number(vtAmountUSD) > 0 ? `(≈ ${Math.round(Number(vtAmountUSD) / 0.8).toLocaleString()} monedas)` : ''}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={vtAmountUSD}
+                    onChange={e => setVtAmountUSD(e.target.value)}
+                    required
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-emerald-300 font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={vtNote}
+                onChange={e => setVtNote(e.target.value)}
+                placeholder="Nota interna de bóveda (opcional)"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-100"
+              />
+
+              {vtFeedback && (
+                <div
+                  className={`p-3 rounded-xl border ${
+                    vtFeedback.ok
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                      : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                  }`}
+                >
+                  {vtFeedback.message}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isExecutingVaultTransfer}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 hover:from-amber-400 hover:to-emerald-400 text-slate-950 font-black uppercase tracking-wider transition disabled:opacity-60"
+              >
+                {isExecutingVaultTransfer ? 'Ejecutando Transferencia...' : 'Ejecutar Transferencia desde Bóveda'}
+              </button>
+            </form>
+
+            {/* 2. Per-User P2P Transfer Authorization Matrix */}
+            <div className="p-6 rounded-3xl bg-slate-900 border border-cyan-500/35 space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div>
+                  <h2 className="text-lg font-bold text-cyan-300 flex items-center gap-2">
+                    <Users className="w-5 h-5" />
+                    Permisos P2P por Usuario (Autorizados por Dueño)
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Topes globales vigentes: Diario <strong className="text-cyan-300">{transferLimitDailyPct}%</strong> · Semanal <strong className="text-emerald-300">{transferLimitWeeklyPct}%</strong> · Mensual <strong className="text-amber-300">{transferLimitMonthlyPct}%</strong> (0% = sin límite).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshTransfersAndDirectory()}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  title="Actualizar lista"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
+              </div>
+
+              {p2pPermFeedback && (
+                <div
+                  className={`p-3 rounded-xl border ${
+                    p2pPermFeedback.ok
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                      : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                  }`}
+                >
+                  {p2pPermFeedback.message}
+                </div>
+              )}
+
+              <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+                {directoryPlayers.filter(p => p.role !== 'OWNER').length === 0 ? (
+                  <div className="p-6 text-center text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                    No hay otros usuarios registrados todavía.
+                  </div>
+                ) : (
+                  directoryPlayers
+                    .filter(p => p.role !== 'OWNER')
+                    .map(p => (
+                      <div
+                        key={p.id || p.email}
+                        className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-100 truncate">{p.displayName}</span>
+                            {p.username && (
+                              <span className="text-[10px] font-mono text-cyan-300">@{p.username}</span>
+                            )}
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                p.canTransferCoins
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-slate-900 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              {p.canTransferCoins ? 'P2P AUTORIZADO' : 'P2P BLOQUEADO'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono truncate">
+                            {p.email} · {p.coinsBalance.toLocaleString()} monedas · Pago: {p.preferredPayoutMethod || 'USDT'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={p2pPermBusyEmail === p.email}
+                          onClick={() => void handleToggleUserP2p(p.email, !p.canTransferCoins)}
+                          className={`px-3 py-1.5 rounded-xl font-black text-[11px] shrink-0 transition ${
+                            p.canTransferCoins
+                              ? 'bg-rose-950 hover:bg-rose-900 text-rose-200 border border-rose-500/40'
+                              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                          }`}
+                        >
+                          {p2pPermBusyEmail === p.email
+                            ? '...'
+                            : p.canTransferCoins
+                            ? 'Revocar P2P'
+                            : 'Autorizar P2P'}
+                        </button>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Vault Transfers History */}
+          <div className="p-6 rounded-3xl bg-slate-900 border border-slate-800 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                <History className="w-4 h-4 text-amber-400" />
+                Historial de Transferencias desde Bóveda ({vaultTransfers.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => void fetchVaultTransfers()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refrescar</span>
+              </button>
+            </div>
+            {vaultTransfers.length === 0 ? (
+              <div className="p-6 text-center text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                Aún no se han ejecutado envíos desde la bóveda.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[11px] text-slate-400 uppercase">
+                      <th className="py-2 pr-3">Fecha</th>
+                      <th className="py-2 pr-3">Tipo</th>
+                      <th className="py-2 pr-3">Destino</th>
+                      <th className="py-2 pr-3">Pasarela / Red</th>
+                      <th className="py-2 pr-3">Monto USD</th>
+                      <th className="py-2 pr-3">Monedas</th>
+                      <th className="py-2">TX / Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {vaultTransfers.map(rec => (
+                      <tr key={rec.id} className="hover:bg-slate-950/60">
+                        <td className="py-2.5 pr-3 text-slate-400 whitespace-nowrap">
+                          {new Date(rec.createdAt).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 pr-3 font-bold text-amber-300">{rec.targetType}</td>
+                        <td className="py-2.5 pr-3 font-mono text-slate-200">{rec.targetDestination}</td>
+                        <td className="py-2.5 pr-3 font-mono text-cyan-300">
+                          {rec.noKycGateway} · {rec.network}
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-emerald-400">
+                          ${rec.amountUSD.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-slate-200">
+                          {rec.amountCoins.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 font-mono text-[11px] text-slate-400">
+                          {rec.txHash} ({rec.status})
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

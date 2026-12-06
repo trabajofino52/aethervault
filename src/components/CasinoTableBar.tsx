@@ -140,7 +140,7 @@ export const CasinoTableBar: React.FC<CasinoTableBarProps> = ({ gameTitle, userB
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <div className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono-numbers flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-            <span>Bóveda {vaultRetentionRate}% Retención · {playerPrizeRate}% Fondo Premios</span>
+            <span>Casa {vaultRetentionRate}% Retención · {playerPrizeRate}% Fondo Premios</span>
           </div>
           
           <button

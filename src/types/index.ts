@@ -35,7 +35,33 @@ export interface MultiplayerTableSeat {
   score?: number;
 }
 
-export type UsdtNetwork = 'TRC20' | 'ERC20' | 'BEP20';
+export type UsdtNetwork = 'TRC20' | 'ERC20' | 'BEP20' | 'POLYGON' | 'SOL' | 'TON' | 'ARBITRUM';
+
+export type NoKycUsdtGatewayId =
+  | 'CRYPTOMUS'
+  | 'OXAPAY'
+  | 'PLISIO'
+  | 'BTCPAY_SERVER'
+  | 'NOWPAYMENTS'
+  | 'COINGATE'
+  | 'COINPAYMENTS'
+  | 'SHKEEPER'
+  | 'BLOCKONOMICS'
+  | 'MIXPAY'
+  | 'PAYKASSA'
+  | 'BITHIDE';
+
+export interface VaultNoKycAccount {
+  id: string;
+  gateway: NoKycUsdtGatewayId;
+  accountLabel: string;
+  merchantOrWalletId: string;
+  usdtNetwork: UsdtNetwork;
+  enabled: boolean;
+  notes?: string;
+  apiKey?: string;
+  secretKey?: string;
+}
 
 export type PrimarySettlementRail = 'USDT' | 'BTC' | 'PAYPAL_BUSINESS' | 'BANK_WIRE';
 export type CardGatewayProvider =
@@ -44,6 +70,12 @@ export type CardGatewayProvider =
   | 'CRYPTOMUS'
   | 'OXAPAY'
   | 'PLISIO'
+  | 'COINPAYMENTS'
+  | 'SHKEEPER'
+  | 'BLOCKONOMICS'
+  | 'MIXPAY'
+  | 'PAYKASSA'
+  | 'BITHIDE'
   | 'MOONPAY_ONRAMP'
   | 'TRANSAK_ONRAMP'
   | 'BANXA_ONRAMP'
@@ -90,6 +122,44 @@ export interface VaultGatewayApisConfig {
     secretKey: string;
     sandbox: boolean;
   };
+  coinpayments: {
+    enabled: boolean;
+    publicKey: string;
+    privateKey: string;
+    ipnSecret: string;
+    sandbox: boolean;
+  };
+  shkeeper: {
+    enabled: boolean;
+    serverUrl: string;
+    apiKey: string;
+    payoutAddress: string;
+  };
+  blockonomics: {
+    enabled: boolean;
+    apiKey: string;
+    xpubOrAddress: string;
+  };
+  mixpay: {
+    enabled: boolean;
+    clientId: string;
+    clientSecret: string;
+    settlementAsset: string;
+  };
+  paykassa: {
+    enabled: boolean;
+    shopId: string;
+    shopPassword: string;
+    apiId: string;
+    apiPassword: string;
+  };
+  bithide: {
+    enabled: boolean;
+    serverUrl: string;
+    apiKey: string;
+    initiatorWallet: string;
+  };
+  noKycAccounts?: VaultNoKycAccount[];
   paypal: {
     enabled: boolean;
     environment: 'sandbox' | 'live';
@@ -143,6 +213,19 @@ export interface GatewayPublicAvailability {
   oxapayConfigured?: boolean;
   plisioEnabled?: boolean;
   plisioConfigured?: boolean;
+  coinpaymentsEnabled?: boolean;
+  coinpaymentsConfigured?: boolean;
+  shkeeperEnabled?: boolean;
+  shkeeperConfigured?: boolean;
+  blockonomicsEnabled?: boolean;
+  blockonomicsConfigured?: boolean;
+  mixpayEnabled?: boolean;
+  mixpayConfigured?: boolean;
+  paykassaEnabled?: boolean;
+  paykassaConfigured?: boolean;
+  bithideEnabled?: boolean;
+  bithideConfigured?: boolean;
+  noKycAccountsCount?: number;
   secretsDeferred?: boolean;
   paypalConfigured: boolean;
   paypalEnvironment: 'sandbox' | 'live';
@@ -282,8 +365,29 @@ export interface EconomyConfig {
   redemptionFeePct: number;
   transferFeePct: number;
   maxWithdrawalRatioPct: number;
+  transferLimitDailyPct: number;
+  transferLimitWeeklyPct: number;
+  transferLimitMonthlyPct: number;
   updatedAt: number;
   updatedBy: string;
+}
+
+export interface TransferAllowanceInfo {
+  canTransfer: boolean;
+  isOwner: boolean;
+  dailyPct: number;
+  weeklyPct: number;
+  monthlyPct: number;
+  sent24hCoins: number;
+  sent7dCoins: number;
+  sent30dCoins: number;
+  dailyCapCoins: number;
+  weeklyCapCoins: number;
+  monthlyCapCoins: number;
+  dailyRemainingCoins: number;
+  weeklyRemainingCoins: number;
+  monthlyRemainingCoins: number;
+  maxSendableNowCoins: number;
 }
 
 export interface DirectoryPlayer {
@@ -293,6 +397,7 @@ export interface DirectoryPlayer {
   displayName: string;
   role: 'OWNER' | 'PLAYER' | 'DEMO';
   isActive: boolean;
+  canTransferCoins?: boolean;
   coinsBalance: number;
   lastLoginAt: number;
   preferredPayoutMethod?: 'USDT' | 'PAYPAL';
@@ -312,6 +417,25 @@ export interface CoinTransferRecord {
   usdEquivalent: number;
   note: string;
   txHash: string;
+  createdAt: number;
+}
+
+export interface VaultTransferRecord {
+  id: string;
+  targetType: 'USER' | 'USDT_WALLET';
+  targetDestination: string;
+  recipientEmail?: string;
+  recipientName?: string;
+  network: UsdtNetwork | 'INTERNAL';
+  noKycGateway: NoKycUsdtGatewayId | 'DIRECT_VAULT';
+  noKycAccountId?: string;
+  noKycAccountLabel?: string;
+  amountCoins: number;
+  amountUSD: number;
+  status: 'COMPLETED' | 'BROADCASTED';
+  txHash: string;
+  note: string;
+  createdByEmail: string;
   createdAt: number;
 }
 

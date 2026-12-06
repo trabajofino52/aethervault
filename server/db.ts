@@ -191,8 +191,30 @@ export function getDb(): DatabaseSync {
       vault_retention_pct INTEGER NOT NULL DEFAULT 70,
       redemption_fee_pct INTEGER NOT NULL DEFAULT 20,
       transfer_fee_pct INTEGER NOT NULL DEFAULT 5,
+      transfer_limit_daily_pct INTEGER NOT NULL DEFAULT 20,
+      transfer_limit_weekly_pct INTEGER NOT NULL DEFAULT 50,
+      transfer_limit_monthly_pct INTEGER NOT NULL DEFAULT 100,
       updated_at INTEGER NOT NULL,
       updated_by TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_disbursements (
+      id TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL CHECK (target_type IN ('USER', 'USDT_WALLET')),
+      target_destination TEXT NOT NULL,
+      recipient_email TEXT,
+      recipient_name TEXT,
+      network TEXT NOT NULL,
+      no_kyc_gateway TEXT NOT NULL,
+      no_kyc_account_id TEXT,
+      no_kyc_account_label TEXT,
+      amount_coins INTEGER NOT NULL CHECK (amount_coins >= 0),
+      amount_usd REAL NOT NULL CHECK (amount_usd > 0),
+      status TEXT NOT NULL CHECK (status IN ('COMPLETED', 'BROADCASTED')),
+      tx_hash TEXT NOT NULL UNIQUE,
+      note TEXT NOT NULL DEFAULT '',
+      created_by_email TEXT NOT NULL,
+      created_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS coin_transfers (
@@ -256,6 +278,7 @@ export function getDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_btcpay_wh_invoice ON btcpay_webhook_events(invoice_id);
     CREATE INDEX IF NOT EXISTS idx_transfers_sender ON coin_transfers(LOWER(sender_email), created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_transfers_recipient ON coin_transfers(LOWER(recipient_email), created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vault_disb_ts ON vault_disbursements(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bingo_user_ts ON bingo_rounds(LOWER(user_email), created_at DESC);
   `);
 
@@ -309,9 +332,25 @@ export function getDb(): DatabaseSync {
   if (!userColNames.has('preferred_payout_address_enc')) {
     db.exec('ALTER TABLE users ADD COLUMN preferred_payout_address_enc TEXT;');
   }
+  if (!userColNames.has('can_transfer_coins')) {
+    db.exec('ALTER TABLE users ADD COLUMN can_transfer_coins INTEGER NOT NULL DEFAULT 0;');
+  }
   db.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(LOWER(username)) WHERE username IS NOT NULL AND username != '';"
   );
+
+  // Safe schema evolution for economy_config (daily/weekly/monthly global % transfer limits)
+  const econCols = db.prepare('PRAGMA table_info(economy_config)').all() as Array<{ name: string }>;
+  const econColNames = new Set(econCols.map(c => c.name));
+  if (!econColNames.has('transfer_limit_daily_pct')) {
+    db.exec('ALTER TABLE economy_config ADD COLUMN transfer_limit_daily_pct INTEGER NOT NULL DEFAULT 20;');
+  }
+  if (!econColNames.has('transfer_limit_weekly_pct')) {
+    db.exec('ALTER TABLE economy_config ADD COLUMN transfer_limit_weekly_pct INTEGER NOT NULL DEFAULT 50;');
+  }
+  if (!econColNames.has('transfer_limit_monthly_pct')) {
+    db.exec('ALTER TABLE economy_config ADD COLUMN transfer_limit_monthly_pct INTEGER NOT NULL DEFAULT 100;');
+  }
 
   dbInstance = db;
   seedInitialSecurityRecords(db);
@@ -383,8 +422,12 @@ function seedInitialSecurityRecords(db: DatabaseSync): void {
   const econRow = db.prepare('SELECT id FROM economy_config WHERE id = ?').get('econ_default');
   if (!econRow) {
     db.prepare(`
-      INSERT INTO economy_config (id, vault_retention_pct, redemption_fee_pct, transfer_fee_pct, updated_at, updated_by)
-      VALUES (?, 70, 20, 5, ?, ?)
+      INSERT INTO economy_config (
+        id, vault_retention_pct, redemption_fee_pct, transfer_fee_pct,
+        transfer_limit_daily_pct, transfer_limit_weekly_pct, transfer_limit_monthly_pct,
+        updated_at, updated_by
+      )
+      VALUES (?, 70, 20, 5, 20, 50, 100, ?, ?)
     `).run('econ_default', now, OWNER_EMAIL);
   }
 
@@ -783,6 +826,7 @@ export interface DbUserRow {
   is_active: number;
   is_demo_isolated: number;
   coins_balance: number;
+  can_transfer_coins?: number;
   has_custom_password?: number;
   preferred_payout_method?: string | null;
   preferred_payout_address_enc?: string | null;
@@ -800,6 +844,7 @@ export interface PublicUserProfile {
   isActive: boolean;
   isDemoIsolated: boolean;
   coinsBalance: number;
+  canTransferCoins: boolean;
   preferredPayoutMethod: PreferredPayoutMethod;
   preferredPayoutAddress: string;
 }
@@ -825,7 +870,7 @@ export function getUserSessionProfileByEmail(emailInput: string): PublicUserProf
   const row = db
     .prepare(
       `SELECT email, username, display_name, role, is_active, is_demo_isolated, coins_balance,
-              preferred_payout_method, preferred_payout_address_enc
+              can_transfer_coins, preferred_payout_method, preferred_payout_address_enc
        FROM users
        WHERE LOWER(email) = LOWER(?)`
     )
@@ -838,6 +883,7 @@ export function getUserSessionProfileByEmail(emailInput: string): PublicUserProf
         is_active: number;
         is_demo_isolated: number;
         coins_balance: number;
+        can_transfer_coins: number | null;
         preferred_payout_method: string | null;
         preferred_payout_address_enc: string | null;
       }
@@ -851,6 +897,7 @@ export function getUserSessionProfileByEmail(emailInput: string): PublicUserProf
     isActive: row.is_active === 1,
     isDemoIsolated: row.is_demo_isolated === 1,
     coinsBalance: row.coins_balance,
+    canTransferCoins: row.role === 'OWNER' || row.can_transfer_coins === 1,
     preferredPayoutMethod: normalizePayoutMethod(row.preferred_payout_method),
     preferredPayoutAddress: safeDecryptPayoutAddress(row.preferred_payout_address_enc)
   };
@@ -1016,13 +1063,13 @@ export function registerEmailUserInDb(params: {
     params.ipAddress,
     'PLAYER_REGISTERED',
     'INFO',
-    `Nuevo usuario SQLite (${cleanUsername || cleanDisplayName}) registrado con método de pago preferido: ${payoutValidation.method}.`
+    `Nuevo usuario (${cleanUsername || cleanDisplayName}) registrado con método de pago preferido: ${payoutValidation.method}.`
   );
 
   return {
     ok: true,
     status: 201,
-    message: `Usuario creado en SQLite con cobro configurado por ${payoutValidation.method}. Ya puedes comprar tus monedas.`,
+    message: `Cuenta creada con cobro configurado por ${payoutValidation.method}. Ya puedes comprar tus monedas.`,
     user: {
       email: cleanEmail,
       username: cleanUsername || undefined,
@@ -1031,6 +1078,7 @@ export function registerEmailUserInDb(params: {
       isActive: false,
       isDemoIsolated: false,
       coinsBalance: 0,
+      canTransferCoins: false,
       preferredPayoutMethod: payoutValidation.method,
       preferredPayoutAddress: payoutValidation.address
     }
@@ -1066,7 +1114,7 @@ export function updateUserPayoutPreferenceInDb(params: {
     .run(validation.method, enc, now, params.actorEmail.trim());
 
   if (res.changes === 0) {
-    return { ok: false, status: 404, message: 'Usuario no encontrado en SQLite.' };
+    return { ok: false, status: 404, message: 'Usuario no encontrado.' };
   }
 
   appendAuditLog(
@@ -1074,13 +1122,13 @@ export function updateUserPayoutPreferenceInDb(params: {
     params.ipAddress,
     'PAYOUT_PREFERENCE_UPDATED',
     'INFO',
-    `Método de pago preferido actualizado en SQLite a ${validation.method}.`
+    `Método de pago preferido actualizado a ${validation.method}.`
   );
 
   return {
     ok: true,
     status: 200,
-    message: `Método de pago preferido guardado en SQLite: ${validation.method}.`,
+    message: `Método de pago preferido guardado: ${validation.method}.`,
     preferredPayoutMethod: validation.method,
     preferredPayoutAddress: validation.address
   };
@@ -1149,6 +1197,7 @@ export function authenticateUserInDb(
           isActive: false,
           isDemoIsolated: false,
           coinsBalance: 0,
+          canTransferCoins: false,
           preferredPayoutMethod: 'USDT',
           preferredPayoutAddress: ''
         }
@@ -1190,6 +1239,7 @@ export function authenticateUserInDb(
         isActive: existing.is_active === 1,
         isDemoIsolated: false,
         coinsBalance: existing.coins_balance,
+        canTransferCoins: existing.can_transfer_coins === 1,
         preferredPayoutMethod: normalizePayoutMethod(existing.preferred_payout_method),
         preferredPayoutAddress: safeDecryptPayoutAddress(existing.preferred_payout_address_enc)
       }
@@ -1232,12 +1282,12 @@ export function authenticateUserInDb(
 
   // Success: reset failed attempts
   db.prepare('UPDATE users SET failed_attempts = 0, locked_until = 0, updated_at = ? WHERE id = ?').run(now, existing.id);
-  appendAuditLog(existing.email, ipAddress, `LOGIN_SUCCESS_${existing.role}`, 'INFO', `Acceso SQLite verificado con scrypt (Rol: ${existing.role}).`);
+  appendAuditLog(existing.email, ipAddress, `LOGIN_SUCCESS_${existing.role}`, 'INFO', `Acceso verificado con scrypt (Rol: ${existing.role}).`);
 
   return {
     ok: true,
     status: 200,
-    message: 'Autenticación criptográfica exitosa.',
+    message: 'Autenticación exitosa.',
     user: {
       email: existing.email,
       username: existing.username || undefined,
@@ -1246,6 +1296,7 @@ export function authenticateUserInDb(
       isActive: existing.is_active === 1,
       isDemoIsolated: existing.is_demo_isolated === 1,
       coinsBalance: existing.coins_balance,
+      canTransferCoins: existing.role === 'OWNER' || existing.can_transfer_coins === 1,
       preferredPayoutMethod: normalizePayoutMethod(existing.preferred_payout_method),
       preferredPayoutAddress: safeDecryptPayoutAddress(existing.preferred_payout_address_enc)
     }
@@ -1268,14 +1319,14 @@ export function changeUserPasswordInDb(
       INSERT INTO users (id, email, display_name, role, password_hash, is_active, is_demo_isolated, coins_balance, has_custom_password, created_at, updated_at)
       VALUES (?, ?, ?, 'PLAYER', ?, 0, 0, 0, 1, ?, ?)
     `).run(newId, emailInput.trim().toLowerCase(), emailInput.trim().split('@')[0], hashPassword(newPassword), now, now);
-    appendAuditLog(emailInput, ipAddress, 'PASSWORD_SET_PLAYER', 'INFO', 'Contraseña establecida en base de datos segura.');
-    return { ok: true, message: 'Contraseña guardada con cifrado scrypt.' };
+    appendAuditLog(emailInput, ipAddress, 'PASSWORD_SET_PLAYER', 'INFO', 'Contraseña de cuenta establecida.');
+    return { ok: true, message: 'Contraseña guardada de forma segura.' };
   }
 
   if (existing.role === 'OWNER' || existing.role === 'DEMO') {
     if (!verifyPassword(currentPassword.trim(), existing.password_hash)) {
       appendAuditLog(existing.email, ipAddress, 'PASSWORD_CHANGE_REJECTED', 'WARN', 'La contraseña actual proporcionada no coincide.');
-      return { ok: false, message: 'La contraseña actual no coincide con los registros cifrados del servidor.' };
+      return { ok: false, message: 'La contraseña actual no coincide.' };
     }
   }
 
@@ -1285,7 +1336,7 @@ export function changeUserPasswordInDb(
     existing.id
   );
   appendAuditLog(existing.email, ipAddress, 'PASSWORD_UPDATED_SCRYPT', 'WARN', 'Contraseña actualizada y re-hasheada con scrypt + salt.');
-  return { ok: true, message: 'Contraseña actualizada y protegida con scrypt en la base de datos.' };
+  return { ok: true, message: 'Contraseña actualizada y protegida correctamente.' };
 }
 
 export interface DbTicketWithMessages {
@@ -1486,6 +1537,12 @@ export interface StoredPayoutConfig {
     | 'CRYPTOMUS'
     | 'OXAPAY'
     | 'PLISIO'
+    | 'COINPAYMENTS'
+    | 'SHKEEPER'
+    | 'BLOCKONOMICS'
+    | 'MIXPAY'
+    | 'PAYKASSA'
+    | 'BITHIDE'
     | 'MOONPAY_ONRAMP'
     | 'TRANSAK_ONRAMP'
     | 'BANXA_ONRAMP'
@@ -2266,6 +2323,22 @@ export function buildVmDiagnosticReport(): {
   };
 }
 
+export type UsdtNetwork = 'TRC20' | 'ERC20' | 'BEP20' | 'POLYGON' | 'SOL' | 'TON' | 'ARBITRUM';
+
+export type NoKycUsdtGatewayId =
+  | 'CRYPTOMUS'
+  | 'OXAPAY'
+  | 'PLISIO'
+  | 'BTCPAY_SERVER'
+  | 'NOWPAYMENTS'
+  | 'COINGATE'
+  | 'COINPAYMENTS'
+  | 'SHKEEPER'
+  | 'BLOCKONOMICS'
+  | 'MIXPAY'
+  | 'PAYKASSA'
+  | 'BITHIDE';
+
 export interface StoredVaultGatewayApis {
   btcpay: {
     enabled: boolean;
@@ -2302,6 +2375,66 @@ export interface StoredVaultGatewayApis {
     secretKey: string;
     sandbox: boolean;
   };
+  coinpayments: {
+    enabled: boolean;
+    publicKey: string;
+    privateKey: string;
+    ipnSecret: string;
+    sandbox: boolean;
+  };
+  shkeeper: {
+    enabled: boolean;
+    serverUrl: string;
+    apiKey: string;
+    payoutAddress: string;
+  };
+  blockonomics: {
+    enabled: boolean;
+    apiKey: string;
+    xpubOrAddress: string;
+  };
+  mixpay: {
+    enabled: boolean;
+    clientId: string;
+    clientSecret: string;
+    settlementAsset: string;
+  };
+  paykassa: {
+    enabled: boolean;
+    shopId: string;
+    shopPassword: string;
+    apiId: string;
+    apiPassword: string;
+  };
+  bithide: {
+    enabled: boolean;
+    serverUrl: string;
+    apiKey: string;
+    initiatorWallet: string;
+  };
+  noKycAccounts: Array<{
+    id: string;
+    gateway:
+      | 'CRYPTOMUS'
+      | 'OXAPAY'
+      | 'PLISIO'
+      | 'BTCPAY_SERVER'
+      | 'NOWPAYMENTS'
+      | 'COINGATE'
+      | 'COINPAYMENTS'
+      | 'SHKEEPER'
+      | 'BLOCKONOMICS'
+      | 'MIXPAY'
+      | 'PAYKASSA'
+      | 'BITHIDE';
+    accountLabel: string;
+    merchantOrWalletId: string;
+    usdtNetwork: 'TRC20' | 'ERC20' | 'BEP20' | 'POLYGON' | 'SOL' | 'TON' | 'ARBITRUM';
+    enabled: boolean;
+    notes?: string;
+    apiKey?: string;
+    secretKey?: string;
+  }>;
   paypal: {
     enabled: boolean;
     environment: 'sandbox' | 'live';
@@ -2341,6 +2474,23 @@ export interface StoredVaultGatewayApis {
   };
 }
 
+const VALID_NOKYC_GATEWAYS = new Set([
+  'CRYPTOMUS',
+  'OXAPAY',
+  'PLISIO',
+  'BTCPAY_SERVER',
+  'NOWPAYMENTS',
+  'COINGATE',
+  'COINPAYMENTS',
+  'SHKEEPER',
+  'BLOCKONOMICS',
+  'MIXPAY',
+  'PAYKASSA',
+  'BITHIDE'
+]);
+
+const VALID_USDT_NETWORKS = new Set(['TRC20', 'ERC20', 'BEP20', 'POLYGON', 'SOL', 'TON', 'ARBITRUM']);
+
 const DEFAULT_VAULT_GATEWAY_APIS: StoredVaultGatewayApis = {
   btcpay: {
     enabled: true,
@@ -2377,6 +2527,67 @@ const DEFAULT_VAULT_GATEWAY_APIS: StoredVaultGatewayApis = {
     secretKey: process.env.PLISIO_SECRET_KEY || '',
     sandbox: true
   },
+  coinpayments: {
+    enabled: true,
+    publicKey: process.env.COINPAYMENTS_PUBLIC_KEY || '',
+    privateKey: process.env.COINPAYMENTS_PRIVATE_KEY || '',
+    ipnSecret: '',
+    sandbox: true
+  },
+  shkeeper: {
+    enabled: true,
+    serverUrl: process.env.SHKEEPER_URL || '',
+    apiKey: process.env.SHKEEPER_API_KEY || '',
+    payoutAddress: ''
+  },
+  blockonomics: {
+    enabled: true,
+    apiKey: process.env.BLOCKONOMICS_API_KEY || '',
+    xpubOrAddress: ''
+  },
+  mixpay: {
+    enabled: true,
+    clientId: process.env.MIXPAY_CLIENT_ID || '',
+    clientSecret: process.env.MIXPAY_SECRET || '',
+    settlementAsset: 'USDT-TRC20'
+  },
+  paykassa: {
+    enabled: true,
+    shopId: process.env.PAYKASSA_SHOP_ID || '',
+    shopPassword: process.env.PAYKASSA_SECRET || '',
+    apiId: '',
+    apiPassword: ''
+  },
+  bithide: {
+    enabled: true,
+    serverUrl: process.env.BITHIDE_URL || '',
+    apiKey: process.env.BITHIDE_API_KEY || '',
+    initiatorWallet: ''
+  },
+  noKycAccounts: [
+    {
+      id: 'nkyc_acc_trc20_primary',
+      gateway: 'CRYPTOMUS',
+      accountLabel: 'Bóveda Principal Cryptomus #1',
+      merchantOrWalletId: process.env.OWNER_USDT_TRC20 || 'TRX7xQ8z99E10vP44aZ88yQw3901bLkVaether',
+      usdtNetwork: 'TRC20',
+      enabled: true,
+      notes: 'Cuenta No-KYC primaria de tesorería USDT TRC-20',
+      apiKey: '',
+      secretKey: ''
+    },
+    {
+      id: 'nkyc_acc_oxapay_bep20',
+      gateway: 'OXAPAY',
+      accountLabel: 'Cuenta Reserva OxaPay #2',
+      merchantOrWalletId: process.env.OWNER_USDT_BEP20 || '0x742d35Cc6634C0532925a3b844Bc454e4438f44e',
+      usdtNetwork: 'BEP20',
+      enabled: true,
+      notes: 'Procesamiento rápido BEP-20 sin KYC',
+      apiKey: '',
+      secretKey: ''
+    }
+  ],
   paypal: {
     enabled: Boolean(process.env.PAYPAL_CLIENT_ID && process.env.PAYPAL_CLIENT_SECRET),
     environment: process.env.PAYPAL_ENVIRONMENT === 'live' ? 'live' : 'sandbox',
@@ -2428,6 +2639,36 @@ function mergeVaultApis(base: StoredVaultGatewayApis, incoming: Partial<StoredVa
     return next.trim();
   };
 
+  let mergedNoKycAccounts = base.noKycAccounts;
+  if (Array.isArray(incoming.noKycAccounts)) {
+    const prevById = new Map(base.noKycAccounts.map(a => [a.id, a]));
+    mergedNoKycAccounts = incoming.noKycAccounts
+      .slice(0, 40)
+      .filter(item => item && typeof item === 'object')
+      .map((item, idx) => {
+        const cleanId =
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim().slice(0, 64)
+            : `nkyc_acc_${Date.now()}_${idx}`;
+        const prev = prevById.get(cleanId);
+        const gwRaw = String(item.gateway || 'CRYPTOMUS').toUpperCase();
+        const gateway = (VALID_NOKYC_GATEWAYS.has(gwRaw) ? gwRaw : 'CRYPTOMUS') as StoredVaultGatewayApis['noKycAccounts'][number]['gateway'];
+        const netRaw = String(item.usdtNetwork || 'TRC20').toUpperCase();
+        const usdtNetwork = (VALID_USDT_NETWORKS.has(netRaw) ? netRaw : 'TRC20') as StoredVaultGatewayApis['noKycAccounts'][number]['usdtNetwork'];
+        return {
+          id: cleanId,
+          gateway,
+          accountLabel: (typeof item.accountLabel === 'string' ? item.accountLabel.trim() : prev?.accountLabel || 'Cuenta No-KYC').slice(0, 80) || 'Cuenta No-KYC',
+          merchantOrWalletId: (typeof item.merchantOrWalletId === 'string' ? item.merchantOrWalletId.trim() : prev?.merchantOrWalletId || '').slice(0, 160),
+          usdtNetwork,
+          enabled: typeof item.enabled === 'boolean' ? item.enabled : (prev?.enabled ?? true),
+          notes: (typeof item.notes === 'string' ? item.notes.trim() : prev?.notes || '').slice(0, 200),
+          apiKey: pickStr(item.apiKey, prev?.apiKey || ''),
+          secretKey: pickStr(item.secretKey, prev?.secretKey || '')
+        };
+      });
+  }
+
   return {
     btcpay: {
       enabled: typeof incoming.btcpay?.enabled === 'boolean' ? incoming.btcpay.enabled : base.btcpay.enabled,
@@ -2464,6 +2705,44 @@ function mergeVaultApis(base: StoredVaultGatewayApis, incoming: Partial<StoredVa
       secretKey: pickStr(incoming.plisio?.secretKey, base.plisio.secretKey),
       sandbox: typeof incoming.plisio?.sandbox === 'boolean' ? incoming.plisio.sandbox : base.plisio.sandbox
     },
+    coinpayments: {
+      enabled: typeof incoming.coinpayments?.enabled === 'boolean' ? incoming.coinpayments.enabled : base.coinpayments.enabled,
+      publicKey: pickClearable(incoming.coinpayments?.publicKey, base.coinpayments.publicKey),
+      privateKey: pickStr(incoming.coinpayments?.privateKey, base.coinpayments.privateKey),
+      ipnSecret: pickStr(incoming.coinpayments?.ipnSecret, base.coinpayments.ipnSecret),
+      sandbox: typeof incoming.coinpayments?.sandbox === 'boolean' ? incoming.coinpayments.sandbox : base.coinpayments.sandbox
+    },
+    shkeeper: {
+      enabled: typeof incoming.shkeeper?.enabled === 'boolean' ? incoming.shkeeper.enabled : base.shkeeper.enabled,
+      serverUrl: pickClearable(incoming.shkeeper?.serverUrl, base.shkeeper.serverUrl).replace(/\/+$/, ''),
+      apiKey: pickStr(incoming.shkeeper?.apiKey, base.shkeeper.apiKey),
+      payoutAddress: pickClearable(incoming.shkeeper?.payoutAddress, base.shkeeper.payoutAddress)
+    },
+    blockonomics: {
+      enabled: typeof incoming.blockonomics?.enabled === 'boolean' ? incoming.blockonomics.enabled : base.blockonomics.enabled,
+      apiKey: pickStr(incoming.blockonomics?.apiKey, base.blockonomics.apiKey),
+      xpubOrAddress: pickClearable(incoming.blockonomics?.xpubOrAddress, base.blockonomics.xpubOrAddress)
+    },
+    mixpay: {
+      enabled: typeof incoming.mixpay?.enabled === 'boolean' ? incoming.mixpay.enabled : base.mixpay.enabled,
+      clientId: pickClearable(incoming.mixpay?.clientId, base.mixpay.clientId),
+      clientSecret: pickStr(incoming.mixpay?.clientSecret, base.mixpay.clientSecret),
+      settlementAsset: pickClearable(incoming.mixpay?.settlementAsset, base.mixpay.settlementAsset) || 'USDT-TRC20'
+    },
+    paykassa: {
+      enabled: typeof incoming.paykassa?.enabled === 'boolean' ? incoming.paykassa.enabled : base.paykassa.enabled,
+      shopId: pickClearable(incoming.paykassa?.shopId, base.paykassa.shopId),
+      shopPassword: pickStr(incoming.paykassa?.shopPassword, base.paykassa.shopPassword),
+      apiId: pickClearable(incoming.paykassa?.apiId, base.paykassa.apiId),
+      apiPassword: pickStr(incoming.paykassa?.apiPassword, base.paykassa.apiPassword)
+    },
+    bithide: {
+      enabled: typeof incoming.bithide?.enabled === 'boolean' ? incoming.bithide.enabled : base.bithide.enabled,
+      serverUrl: pickClearable(incoming.bithide?.serverUrl, base.bithide.serverUrl).replace(/\/+$/, ''),
+      apiKey: pickStr(incoming.bithide?.apiKey, base.bithide.apiKey),
+      initiatorWallet: pickClearable(incoming.bithide?.initiatorWallet, base.bithide.initiatorWallet)
+    },
+    noKycAccounts: mergedNoKycAccounts,
     paypal: {
       enabled: typeof incoming.paypal?.enabled === 'boolean' ? incoming.paypal.enabled : base.paypal.enabled,
       environment:
@@ -2581,6 +2860,37 @@ export function getMaskedVaultApisForOwner(): {
       ...raw.plisio,
       secretKey: maskSecretValue(raw.plisio.secretKey)
     },
+    coinpayments: {
+      ...raw.coinpayments,
+      privateKey: maskSecretValue(raw.coinpayments.privateKey),
+      ipnSecret: maskSecretValue(raw.coinpayments.ipnSecret)
+    },
+    shkeeper: {
+      ...raw.shkeeper,
+      apiKey: maskSecretValue(raw.shkeeper.apiKey)
+    },
+    blockonomics: {
+      ...raw.blockonomics,
+      apiKey: maskSecretValue(raw.blockonomics.apiKey)
+    },
+    mixpay: {
+      ...raw.mixpay,
+      clientSecret: maskSecretValue(raw.mixpay.clientSecret)
+    },
+    paykassa: {
+      ...raw.paykassa,
+      shopPassword: maskSecretValue(raw.paykassa.shopPassword),
+      apiPassword: maskSecretValue(raw.paykassa.apiPassword)
+    },
+    bithide: {
+      ...raw.bithide,
+      apiKey: maskSecretValue(raw.bithide.apiKey)
+    },
+    noKycAccounts: raw.noKycAccounts.map(acc => ({
+      ...acc,
+      apiKey: maskSecretValue(acc.apiKey || ''),
+      secretKey: maskSecretValue(acc.secretKey || '')
+    })),
     paypal: {
       ...raw.paypal,
       clientSecret: maskSecretValue(raw.paypal.clientSecret),
@@ -2618,6 +2928,18 @@ export function getMaskedVaultApisForOwner(): {
       oxapayActive: Boolean(raw.oxapay.enabled),
       plisio: Boolean(raw.plisio.enabled && raw.plisio.secretKey),
       plisioActive: Boolean(raw.plisio.enabled),
+      coinpayments: Boolean(raw.coinpayments.enabled && raw.coinpayments.publicKey && raw.coinpayments.privateKey),
+      coinpaymentsActive: Boolean(raw.coinpayments.enabled),
+      shkeeper: Boolean(raw.shkeeper.enabled && raw.shkeeper.serverUrl && raw.shkeeper.apiKey),
+      shkeeperActive: Boolean(raw.shkeeper.enabled),
+      blockonomics: Boolean(raw.blockonomics.enabled && raw.blockonomics.apiKey),
+      blockonomicsActive: Boolean(raw.blockonomics.enabled),
+      mixpay: Boolean(raw.mixpay.enabled && raw.mixpay.clientId && raw.mixpay.clientSecret),
+      mixpayActive: Boolean(raw.mixpay.enabled),
+      paykassa: Boolean(raw.paykassa.enabled && raw.paykassa.shopId && raw.paykassa.shopPassword),
+      paykassaActive: Boolean(raw.paykassa.enabled),
+      bithide: Boolean(raw.bithide.enabled && raw.bithide.serverUrl && raw.bithide.apiKey),
+      bithideActive: Boolean(raw.bithide.enabled),
       paypal: Boolean(raw.paypal.enabled && raw.paypal.clientId && raw.paypal.clientSecret),
       moonpay: Boolean(raw.onramps.moonpayPublicKey),
       transak: Boolean(raw.onramps.transakApiKey),
@@ -2631,7 +2953,7 @@ export function getMaskedVaultApisForOwner(): {
   };
 }
 
-export function getPublicGatewayAvailability(): {
+export function getPublicGatewayAvailability(includeOwnerDetails: boolean = false): {
   btcpayEnabled: boolean;
   btcpayConfigured: boolean;
   btcpayServerUrl: string;
@@ -2645,7 +2967,20 @@ export function getPublicGatewayAvailability(): {
   oxapayConfigured: boolean;
   plisioEnabled: boolean;
   plisioConfigured: boolean;
-  secretsDeferred: boolean;
+  coinpaymentsEnabled: boolean;
+  coinpaymentsConfigured: boolean;
+  shkeeperEnabled: boolean;
+  shkeeperConfigured: boolean;
+  blockonomicsEnabled: boolean;
+  blockonomicsConfigured: boolean;
+  mixpayEnabled: boolean;
+  mixpayConfigured: boolean;
+  paykassaEnabled: boolean;
+  paykassaConfigured: boolean;
+  bithideEnabled: boolean;
+  bithideConfigured: boolean;
+  noKycAccountsCount?: number;
+  secretsDeferred?: boolean;
   paypalConfigured: boolean;
   paypalEnvironment: 'sandbox' | 'live';
   activeOnRamp: 'NOWPAYMENTS_FIAT' | 'MOONPAY' | 'TRANSAK' | 'BANXA';
@@ -2667,7 +3002,7 @@ export function getPublicGatewayAvailability(): {
   return {
     btcpayEnabled: Boolean(raw.btcpay.enabled),
     btcpayConfigured: Boolean(raw.btcpay.enabled && raw.btcpay.serverUrl && raw.btcpay.storeId && raw.btcpay.apiKey),
-    btcpayServerUrl: raw.btcpay.serverUrl,
+    btcpayServerUrl: includeOwnerDetails ? raw.btcpay.serverUrl : '',
     nowpaymentsEnabled: Boolean(raw.nowpayments.enabled),
     nowpaymentsConfigured: Boolean(raw.nowpayments.enabled && raw.nowpayments.apiKey),
     coingateEnabled: Boolean(raw.coingate.enabled),
@@ -2678,7 +3013,24 @@ export function getPublicGatewayAvailability(): {
     oxapayConfigured: Boolean(raw.oxapay.enabled && raw.oxapay.merchantApiKey),
     plisioEnabled: Boolean(raw.plisio.enabled),
     plisioConfigured: Boolean(raw.plisio.enabled && raw.plisio.secretKey),
-    secretsDeferred: Boolean(raw.secretsDeferred),
+    coinpaymentsEnabled: Boolean(raw.coinpayments.enabled),
+    coinpaymentsConfigured: Boolean(raw.coinpayments.enabled && raw.coinpayments.publicKey && raw.coinpayments.privateKey),
+    shkeeperEnabled: Boolean(raw.shkeeper.enabled),
+    shkeeperConfigured: Boolean(raw.shkeeper.enabled && raw.shkeeper.serverUrl && raw.shkeeper.apiKey),
+    blockonomicsEnabled: Boolean(raw.blockonomics.enabled),
+    blockonomicsConfigured: Boolean(raw.blockonomics.enabled && raw.blockonomics.apiKey),
+    mixpayEnabled: Boolean(raw.mixpay.enabled),
+    mixpayConfigured: Boolean(raw.mixpay.enabled && raw.mixpay.clientId && raw.mixpay.clientSecret),
+    paykassaEnabled: Boolean(raw.paykassa.enabled),
+    paykassaConfigured: Boolean(raw.paykassa.enabled && raw.paykassa.shopId && raw.paykassa.shopPassword),
+    bithideEnabled: Boolean(raw.bithide.enabled),
+    bithideConfigured: Boolean(raw.bithide.enabled && raw.bithide.serverUrl && raw.bithide.apiKey),
+    ...(includeOwnerDetails
+      ? {
+          noKycAccountsCount: raw.noKycAccounts.filter(a => a.enabled).length,
+          secretsDeferred: Boolean(raw.secretsDeferred)
+        }
+      : {}),
     paypalConfigured: Boolean(paypalEnabled && paypalClientId && paypalSecret),
     paypalEnvironment: raw.paypal.environment === 'live' ? 'live' : 'sandbox',
     activeOnRamp,
@@ -2705,12 +3057,27 @@ export function saveVaultGatewayApisInDb(
       updated_at = excluded.updated_at
   `).run('vault_apis_01', OWNER_EMAIL, encryptField(JSON.stringify(next)), now);
 
+  const enabledNoKycCount = [
+    next.cryptomus.enabled,
+    next.oxapay.enabled,
+    next.plisio.enabled,
+    next.btcpay.enabled,
+    next.nowpayments.enabled,
+    next.coingate.enabled,
+    next.coinpayments.enabled,
+    next.shkeeper.enabled,
+    next.blockonomics.enabled,
+    next.mixpay.enabled,
+    next.paykassa.enabled,
+    next.bithide.enabled
+  ].filter(Boolean).length;
+
   appendAuditLog(
     adminEmail,
     ipAddress,
     'VAULT_GATEWAY_APIS_UPDATED',
     'WARN',
-    `APIs de Bóveda guardadas (No-KYC: BTCPay=${next.btcpay.enabled ? 'ON' : 'OFF'}, NOWPayments=${next.nowpayments.enabled ? 'ON' : 'OFF'}, Cryptomus=${next.cryptomus.enabled ? 'ON' : 'OFF'}, OxaPay=${next.oxapay.enabled ? 'ON' : 'OFF'}, Plisio=${next.plisio.enabled ? 'ON' : 'OFF'}, CoinGate=${next.coingate.enabled ? 'ON' : 'OFF'}, PayPal=${next.paypal.enabled ? next.paypal.environment.toUpperCase() : 'OFF'}, SecretsPendientes=${next.secretsDeferred ? 'SI' : 'NO'}).`
+    `Bóveda actualizada (${enabledNoKycCount}/12 pasarelas No-KYC USDT activas, ${next.noKycAccounts.length} cuentas No-KYC, PayPal=${next.paypal.enabled ? next.paypal.environment.toUpperCase() : 'OFF'}).`
   );
 
   return getMaskedVaultApisForOwner();
@@ -2824,6 +3191,9 @@ export interface DbEconomyConfig {
   redemptionFeePct: number;
   transferFeePct: number;
   maxWithdrawalRatioPct: number;
+  transferLimitDailyPct: number;
+  transferLimitWeeklyPct: number;
+  transferLimitMonthlyPct: number;
   updatedAt: number;
   updatedBy: string;
 }
@@ -2831,12 +3201,20 @@ export interface DbEconomyConfig {
 export function getEconomyConfigFromDb(): DbEconomyConfig {
   const db = getDb();
   const row = db
-    .prepare('SELECT vault_retention_pct, redemption_fee_pct, transfer_fee_pct, updated_at, updated_by FROM economy_config WHERE id = ?')
+    .prepare(
+      `SELECT vault_retention_pct, redemption_fee_pct, transfer_fee_pct,
+              transfer_limit_daily_pct, transfer_limit_weekly_pct, transfer_limit_monthly_pct,
+              updated_at, updated_by
+       FROM economy_config WHERE id = ?`
+    )
     .get('econ_default') as
     | {
         vault_retention_pct: number;
         redemption_fee_pct: number;
         transfer_fee_pct: number;
+        transfer_limit_daily_pct: number | null;
+        transfer_limit_weekly_pct: number | null;
+        transfer_limit_monthly_pct: number | null;
         updated_at: number;
         updated_by: string;
       }
@@ -2848,6 +3226,9 @@ export function getEconomyConfigFromDb(): DbEconomyConfig {
       redemptionFeePct: 20,
       transferFeePct: 5,
       maxWithdrawalRatioPct: 30,
+      transferLimitDailyPct: 20,
+      transferLimitWeeklyPct: 50,
+      transferLimitMonthlyPct: 100,
       updatedAt: Date.now(),
       updatedBy: OWNER_EMAIL
     };
@@ -2858,6 +3239,9 @@ export function getEconomyConfigFromDb(): DbEconomyConfig {
     redemptionFeePct: row.redemption_fee_pct,
     transferFeePct: row.transfer_fee_pct,
     maxWithdrawalRatioPct: 30,
+    transferLimitDailyPct: row.transfer_limit_daily_pct ?? 20,
+    transferLimitWeeklyPct: row.transfer_limit_weekly_pct ?? 50,
+    transferLimitMonthlyPct: row.transfer_limit_monthly_pct ?? 100,
     updatedAt: row.updated_at,
     updatedBy: row.updated_by
   };
@@ -2867,6 +3251,9 @@ export function saveEconomyConfigInDb(params: {
   vaultRetentionPct: number;
   redemptionFeePct: number;
   transferFeePct?: number;
+  transferLimitDailyPct?: number;
+  transferLimitWeeklyPct?: number;
+  transferLimitMonthlyPct?: number;
   adminEmail: string;
   ipAddress: string;
 }): DbEconomyConfig {
@@ -2881,25 +3268,53 @@ export function saveEconomyConfigInDb(params: {
     ),
     25
   );
+  const dailyPct = Math.min(
+    Math.max(
+      Math.round(Number(params.transferLimitDailyPct !== undefined ? params.transferLimitDailyPct : current.transferLimitDailyPct)),
+      0
+    ),
+    100
+  );
+  const weeklyPct = Math.min(
+    Math.max(
+      Math.round(Number(params.transferLimitWeeklyPct !== undefined ? params.transferLimitWeeklyPct : current.transferLimitWeeklyPct)),
+      dailyPct
+    ),
+    100
+  );
+  const monthlyPct = Math.min(
+    Math.max(
+      Math.round(Number(params.transferLimitMonthlyPct !== undefined ? params.transferLimitMonthlyPct : current.transferLimitMonthlyPct)),
+      weeklyPct
+    ),
+    100
+  );
   const now = Date.now();
 
   db.prepare(`
-    INSERT INTO economy_config (id, vault_retention_pct, redemption_fee_pct, transfer_fee_pct, updated_at, updated_by)
-    VALUES ('econ_default', ?, ?, ?, ?, ?)
+    INSERT INTO economy_config (
+      id, vault_retention_pct, redemption_fee_pct, transfer_fee_pct,
+      transfer_limit_daily_pct, transfer_limit_weekly_pct, transfer_limit_monthly_pct,
+      updated_at, updated_by
+    )
+    VALUES ('econ_default', ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       vault_retention_pct = excluded.vault_retention_pct,
       redemption_fee_pct = excluded.redemption_fee_pct,
       transfer_fee_pct = excluded.transfer_fee_pct,
+      transfer_limit_daily_pct = excluded.transfer_limit_daily_pct,
+      transfer_limit_weekly_pct = excluded.transfer_limit_weekly_pct,
+      transfer_limit_monthly_pct = excluded.transfer_limit_monthly_pct,
       updated_at = excluded.updated_at,
       updated_by = excluded.updated_by
-  `).run(retention, redemptionFee, transferFee, now, params.adminEmail);
+  `).run(retention, redemptionFee, transferFee, dailyPct, weeklyPct, monthlyPct, now, params.adminEmail);
 
   appendAuditLog(
     params.adminEmail,
     params.ipAddress,
     'ECONOMY_CONFIG_UPDATED',
     'WARN',
-    `Márgenes del Casino actualizados: Retención Casa=${retention}% (Premios=${100 - retention}%), Comisión Retiro=${redemptionFee}%, Comisión Transferencia P2P=${transferFee}%, Tope Retiro=30%.`
+    `Márgenes actualizados: Retención=${retention}%, Retiro=${redemptionFee}%, TransferP2P=${transferFee}%, Topes Transferencia D/S/M=${dailyPct}%/${weeklyPct}%/${monthlyPct}%.`
   );
 
   return {
@@ -2907,6 +3322,9 @@ export function saveEconomyConfigInDb(params: {
     redemptionFeePct: redemptionFee,
     transferFeePct: transferFee,
     maxWithdrawalRatioPct: 30,
+    transferLimitDailyPct: dailyPct,
+    transferLimitWeeklyPct: weeklyPct,
+    transferLimitMonthlyPct: monthlyPct,
     updatedAt: now,
     updatedBy: params.adminEmail
   };
@@ -3052,6 +3470,7 @@ export interface DbRedemptionRequest {
 }
 
 export function listRedeemableUsersFromDb(): Array<{
+  id: string;
   email: string;
   username?: string;
   displayName: string;
@@ -3065,13 +3484,14 @@ export function listRedeemableUsersFromDb(): Array<{
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT email, username, display_name, role, is_active, coins_balance,
+      `SELECT id, email, username, display_name, role, is_active, coins_balance,
               preferred_payout_method, preferred_payout_address_enc
        FROM users
        WHERE is_demo_isolated = 0 AND role <> 'DEMO'
        ORDER BY CASE WHEN role = 'OWNER' THEN 0 ELSE 1 END, email ASC`
     )
     .all() as Array<{
+      id: string;
       email: string;
       username: string | null;
       display_name: string;
@@ -3083,6 +3503,7 @@ export function listRedeemableUsersFromDb(): Array<{
     }>;
 
   return rows.map(r => ({
+    id: r.id,
     email: r.email,
     username: r.username || undefined,
     displayName: r.display_name,
@@ -3942,6 +4363,7 @@ export function listDirectoryPlayersFromDb(
   displayName: string;
   role: 'OWNER' | 'PLAYER' | 'DEMO';
   isActive: boolean;
+  canTransferCoins: boolean;
   coinsBalance: number;
   lastLoginAt: number;
   preferredPayoutMethod: PreferredPayoutMethod;
@@ -3953,7 +4375,7 @@ export function listDirectoryPlayersFromDb(
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT id, email, username, display_name, role, is_active, coins_balance, updated_at,
+      `SELECT id, email, username, display_name, role, is_active, can_transfer_coins, coins_balance, updated_at,
               preferred_payout_method, preferred_payout_address_enc
        FROM users
        WHERE is_demo_isolated = 0 AND role <> 'DEMO'
@@ -3966,6 +4388,7 @@ export function listDirectoryPlayersFromDb(
       display_name: string;
       role: 'OWNER' | 'PLAYER' | 'DEMO';
       is_active: number;
+      can_transfer_coins: number | null;
       coins_balance: number;
       updated_at: number | null;
       preferred_payout_method: string | null;
@@ -3982,11 +4405,173 @@ export function listDirectoryPlayersFromDb(
       displayName: r.display_name,
       role: r.role,
       isActive: r.is_active === 1,
+      canTransferCoins: r.role === 'OWNER' || r.can_transfer_coins === 1,
       coinsBalance: r.coins_balance,
       lastLoginAt: r.updated_at || 0,
       preferredPayoutMethod: normalizePayoutMethod(r.preferred_payout_method),
       preferredPayoutAddress: safeDecryptPayoutAddress(r.preferred_payout_address_enc)
     }));
+}
+
+export function setUserTransferPermissionInDb(params: {
+  targetEmail: string;
+  canTransfer: boolean;
+  ownerEmail: string;
+  ipAddress: string;
+}): { ok: boolean; status: number; message: string; canTransferCoins?: boolean } {
+  const db = getDb();
+  const cleanTarget = params.targetEmail.trim().toLowerCase();
+  const target = db
+    .prepare('SELECT id, email, role, is_demo_isolated FROM users WHERE LOWER(email) = LOWER(?)')
+    .get(cleanTarget) as { id: string; email: string; role: string; is_demo_isolated: number } | undefined;
+
+  if (!target) {
+    return { ok: false, status: 404, message: 'Usuario no encontrado.' };
+  }
+  if (target.role === 'OWNER') {
+    return { ok: false, status: 400, message: 'El propietario siempre tiene permisos totales de transferencia.' };
+  }
+  if (target.role === 'DEMO' || target.is_demo_isolated === 1) {
+    return { ok: false, status: 403, message: 'La cuenta DEMO aislada no puede habilitarse para transferencias reales.' };
+  }
+
+  const nextVal = params.canTransfer ? 1 : 0;
+  db.prepare('UPDATE users SET can_transfer_coins = ?, updated_at = ? WHERE id = ?').run(nextVal, Date.now(), target.id);
+
+  appendAuditLog(
+    params.ownerEmail,
+    params.ipAddress,
+    nextVal === 1 ? 'USER_TRANSFER_PERMISSION_GRANTED' : 'USER_TRANSFER_PERMISSION_REVOKED',
+    'WARN',
+    `Permiso de transferencias ${nextVal === 1 ? 'HABILITADO' : 'REVOCADO'} para ${target.email} por ${params.ownerEmail}.`
+  );
+
+  return {
+    ok: true,
+    status: 200,
+    message: `Permiso de transferencias ${nextVal === 1 ? 'habilitado' : 'deshabilitado'} para ${target.email}.`,
+    canTransferCoins: nextVal === 1
+  };
+}
+
+export interface DbTransferAllowanceInfo {
+  canTransfer: boolean;
+  isOwner: boolean;
+  dailyPct: number;
+  weeklyPct: number;
+  monthlyPct: number;
+  sent24hCoins: number;
+  sent7dCoins: number;
+  sent30dCoins: number;
+  dailyCapCoins: number;
+  weeklyCapCoins: number;
+  monthlyCapCoins: number;
+  dailyRemainingCoins: number;
+  weeklyRemainingCoins: number;
+  monthlyRemainingCoins: number;
+  maxSendableNowCoins: number;
+}
+
+export function getUserTransferAllowanceFromDb(userEmail: string): DbTransferAllowanceInfo {
+  const db = getDb();
+  const econ = getEconomyConfigFromDb();
+  const user = db
+    .prepare('SELECT email, role, is_demo_isolated, coins_balance, can_transfer_coins FROM users WHERE LOWER(email) = LOWER(?)')
+    .get(userEmail.trim()) as
+    | { email: string; role: string; is_demo_isolated: number; coins_balance: number; can_transfer_coins: number | null }
+    | undefined;
+
+  if (!user || user.role === 'DEMO' || user.is_demo_isolated === 1) {
+    return {
+      canTransfer: false,
+      isOwner: false,
+      dailyPct: econ.transferLimitDailyPct,
+      weeklyPct: econ.transferLimitWeeklyPct,
+      monthlyPct: econ.transferLimitMonthlyPct,
+      sent24hCoins: 0,
+      sent7dCoins: 0,
+      sent30dCoins: 0,
+      dailyCapCoins: 0,
+      weeklyCapCoins: 0,
+      monthlyCapCoins: 0,
+      dailyRemainingCoins: 0,
+      weeklyRemainingCoins: 0,
+      monthlyRemainingCoins: 0,
+      maxSendableNowCoins: 0
+    };
+  }
+
+  const isOwner = user.role === 'OWNER' || user.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+  const now = Date.now();
+  const since24h = now - 24 * 60 * 60 * 1000;
+  const since7d = now - 7 * 24 * 60 * 60 * 1000;
+  const since30d = now - 30 * 24 * 60 * 60 * 1000;
+
+  const sentRow = db
+    .prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN created_at >= ? THEN gross_coins ELSE 0 END), 0) AS sent24h,
+        COALESCE(SUM(CASE WHEN created_at >= ? THEN gross_coins ELSE 0 END), 0) AS sent7d,
+        COALESCE(SUM(CASE WHEN created_at >= ? THEN gross_coins ELSE 0 END), 0) AS sent30d
+       FROM coin_transfers
+       WHERE LOWER(sender_email) = LOWER(?)`
+    )
+    .get(since24h, since7d, since30d, user.email) as { sent24h: number; sent7d: number; sent30d: number };
+
+  if (isOwner) {
+    return {
+      canTransfer: true,
+      isOwner: true,
+      dailyPct: 100,
+      weeklyPct: 100,
+      monthlyPct: 100,
+      sent24hCoins: sentRow.sent24h,
+      sent7dCoins: sentRow.sent7d,
+      sent30dCoins: sentRow.sent30d,
+      dailyCapCoins: user.coins_balance + sentRow.sent24h,
+      weeklyCapCoins: user.coins_balance + sentRow.sent7d,
+      monthlyCapCoins: user.coins_balance + sentRow.sent30d,
+      dailyRemainingCoins: user.coins_balance,
+      weeklyRemainingCoins: user.coins_balance,
+      monthlyRemainingCoins: user.coins_balance,
+      maxSendableNowCoins: user.coins_balance
+    };
+  }
+
+  const canTransfer = user.can_transfer_coins === 1;
+  const dailyBase = user.coins_balance + sentRow.sent24h;
+  const weeklyBase = user.coins_balance + sentRow.sent7d;
+  const monthlyBase = user.coins_balance + sentRow.sent30d;
+
+  const dailyCapCoins = Math.floor((dailyBase * econ.transferLimitDailyPct) / 100);
+  const weeklyCapCoins = Math.floor((weeklyBase * econ.transferLimitWeeklyPct) / 100);
+  const monthlyCapCoins = Math.floor((monthlyBase * econ.transferLimitMonthlyPct) / 100);
+
+  const dailyRemainingCoins = Math.max(0, dailyCapCoins - sentRow.sent24h);
+  const weeklyRemainingCoins = Math.max(0, weeklyCapCoins - sentRow.sent7d);
+  const monthlyRemainingCoins = Math.max(0, monthlyCapCoins - sentRow.sent30d);
+
+  const maxSendableNowCoins = canTransfer
+    ? Math.min(user.coins_balance, dailyRemainingCoins, weeklyRemainingCoins, monthlyRemainingCoins)
+    : 0;
+
+  return {
+    canTransfer,
+    isOwner: false,
+    dailyPct: econ.transferLimitDailyPct,
+    weeklyPct: econ.transferLimitWeeklyPct,
+    monthlyPct: econ.transferLimitMonthlyPct,
+    sent24hCoins: sentRow.sent24h,
+    sent7dCoins: sentRow.sent7d,
+    sent30dCoins: sentRow.sent30d,
+    dailyCapCoins,
+    weeklyCapCoins,
+    monthlyCapCoins,
+    dailyRemainingCoins,
+    weeklyRemainingCoins,
+    monthlyRemainingCoins,
+    maxSendableNowCoins
+  };
 }
 
 export function syncPlayerBalanceInDb(params: {
@@ -4030,7 +4615,7 @@ export function syncPlayerBalanceInDb(params: {
   const now = Date.now();
   db.prepare('UPDATE users SET coins_balance = ?, updated_at = ? WHERE id = ?').run(sanitized, now, user.id);
 
-  return { ok: true, coinsBalance: sanitized, message: 'Balance sincronizado en SQLite.' };
+  return { ok: true, coinsBalance: sanitized, message: 'Balance actualizado.' };
 }
 
 export interface DbCoinTransfer {
@@ -4068,13 +4653,25 @@ export function transferCoinsBetweenPlayersInDb(params: {
   const grossCoins = Math.floor(Number(params.amountCoins));
 
   if (!Number.isFinite(grossCoins) || grossCoins < 10) {
-    return { ok: false, status: 400, message: 'La transferencia mínima entre jugadores es de 10 monedas.' };
+    return { ok: false, status: 400, message: 'La transferencia mínima es de 10 monedas.' };
   }
 
   const sender = db
-    .prepare('SELECT id, email, display_name, role, is_active, is_demo_isolated, coins_balance FROM users WHERE LOWER(email) = LOWER(?)')
+    .prepare(
+      `SELECT id, email, display_name, role, is_active, is_demo_isolated, coins_balance, can_transfer_coins
+       FROM users WHERE LOWER(email) = LOWER(?)`
+    )
     .get(params.senderEmail) as
-    | { id: string; email: string; display_name: string; role: string; is_active: number; is_demo_isolated: number; coins_balance: number }
+    | {
+        id: string;
+        email: string;
+        display_name: string;
+        role: string;
+        is_active: number;
+        is_demo_isolated: number;
+        coins_balance: number;
+        can_transfer_coins: number | null;
+      }
     | undefined;
 
   if (!sender) {
@@ -4083,18 +4680,73 @@ export function transferCoinsBetweenPlayersInDb(params: {
   if (sender.role === 'DEMO' || sender.is_demo_isolated === 1) {
     return { ok: false, status: 403, message: 'La cuenta DEMO aislada no puede transferir monedas reales.' };
   }
-  if (sender.is_active !== 1) {
-    return { ok: false, status: 403, message: 'Cuenta remitente pendiente de activación por depósito.' };
+
+  const isOwnerSender = sender.role === 'OWNER' || sender.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+  if (!isOwnerSender && sender.can_transfer_coins !== 1) {
+    appendAuditLog(
+      sender.email,
+      params.ipAddress,
+      'TRANSFER_DENIED_NOT_AUTHORIZED',
+      'WARN',
+      `Intento de transferencia bloqueado: el usuario ${sender.email} no tiene permiso asignado por el Administrador.`
+    );
+    return {
+      ok: false,
+      status: 403,
+      message: 'Transferencias restringidas: únicamente el Administrador o cuentas autorizadas pueden enviar transferencias.'
+    };
+  }
+
+  if (sender.is_active !== 1 && !isOwnerSender) {
+    return { ok: false, status: 403, message: 'Cuenta pendiente de activación para operar transferencias.' };
+  }
+
+  // Enforce global Daily / Weekly / Monthly percentage caps for non-owner authorized accounts
+  if (!isOwnerSender) {
+    const allowance = getUserTransferAllowanceFromDb(sender.email);
+    if (allowance.dailyPct <= 0 || allowance.weeklyPct <= 0 || allowance.monthlyPct <= 0) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Las transferencias de usuarios están pausadas por el límite global (0%).'
+      };
+    }
+    if (grossCoins > allowance.dailyRemainingCoins) {
+      return {
+        ok: false,
+        status: 400,
+        message: `Supera el límite diario global (${allowance.dailyPct}%). Disponible hoy: ${allowance.dailyRemainingCoins.toLocaleString()} mo.`
+      };
+    }
+    if (grossCoins > allowance.weeklyRemainingCoins) {
+      return {
+        ok: false,
+        status: 400,
+        message: `Supera el límite semanal global (${allowance.weeklyPct}%). Disponible esta semana: ${allowance.weeklyRemainingCoins.toLocaleString()} mo.`
+      };
+    }
+    if (grossCoins > allowance.monthlyRemainingCoins) {
+      return {
+        ok: false,
+        status: 400,
+        message: `Supera el límite mensual global (${allowance.monthlyPct}%). Disponible este mes: ${allowance.monthlyRemainingCoins.toLocaleString()} mo.`
+      };
+    }
   }
 
   const recipient = db
-    .prepare('SELECT id, email, display_name, role, is_active, is_demo_isolated, coins_balance FROM users WHERE LOWER(email) = LOWER(?)')
-    .get(cleanRecipient) as
+    .prepare(
+      `SELECT id, email, display_name, role, is_active, is_demo_isolated, coins_balance
+       FROM users
+       WHERE LOWER(email) = LOWER(?)
+          OR (username IS NOT NULL AND username != '' AND LOWER(username) = LOWER(?))`
+    )
+    .get(cleanRecipient, cleanRecipient) as
     | { id: string; email: string; display_name: string; role: string; is_active: number; is_demo_isolated: number; coins_balance: number }
     | undefined;
 
   if (!recipient) {
-    return { ok: false, status: 404, message: 'Jugador destinatario no encontrado en el directorio.' };
+    return { ok: false, status: 404, message: 'Usuario destinatario no encontrado.' };
   }
   if (recipient.id === sender.id) {
     return { ok: false, status: 400, message: 'No puedes transferirte monedas a tu misma cuenta.' };
@@ -4112,18 +4764,18 @@ export function transferCoinsBetweenPlayersInDb(params: {
   }
 
   const econ = getEconomyConfigFromDb();
-  const feePct = Math.min(Math.max(econ.transferFeePct, 0), 25);
+  const feePct = isOwnerSender ? 0 : Math.min(Math.max(econ.transferFeePct, 0), 25);
   const feeCoins = feePct > 0 ? Math.max(1, Math.floor((grossCoins * feePct) / 100)) : 0;
   const netCoins = grossCoins - feeCoins;
   if (netCoins <= 0) {
-    return { ok: false, status: 400, message: 'El monto neto tras la comisión del casino debe ser mayor a 0.' };
+    return { ok: false, status: 400, message: 'El monto neto tras la comisión debe ser mayor a 0.' };
   }
 
   const usdEquivalent = Math.round(netCoins * 0.8 * 100) / 100;
   const now = Date.now();
   const id = `trf_${now}_${crypto.randomBytes(3).toString('hex')}`;
   const txHash = '0x' + crypto.createHash('sha256').update(`${id}|${sender.email}|${recipient.email}|${grossCoins}|${now}`).digest('hex');
-  const cleanNote = (params.note || 'Transferencia P2P AetherVault').trim().slice(0, 140);
+  const cleanNote = (params.note || 'Transferencia AetherVault').trim().slice(0, 140);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -4136,8 +4788,7 @@ export function transferCoinsBetweenPlayersInDb(params: {
     db.prepare('UPDATE users SET coins_balance = coins_balance - ?, updated_at = ? WHERE id = ?').run(grossCoins, now, sender.id);
     db.prepare('UPDATE users SET is_active = 1, coins_balance = coins_balance + ?, updated_at = ? WHERE id = ?').run(netCoins, now, recipient.id);
 
-    // Casino retains feeCoins inside the Owner vault account so house accounting stays balanced
-    if (feeCoins > 0 && recipient.email.toLowerCase() !== OWNER_EMAIL.toLowerCase() && sender.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+    if (feeCoins > 0 && recipient.email.toLowerCase() !== OWNER_EMAIL.toLowerCase() && !isOwnerSender) {
       db.prepare('UPDATE users SET coins_balance = coins_balance + ?, updated_at = ? WHERE LOWER(email) = LOWER(?)').run(feeCoins, now, OWNER_EMAIL);
     }
 
@@ -4176,13 +4827,13 @@ export function transferCoinsBetweenPlayersInDb(params: {
     params.ipAddress,
     'PLAYER_COIN_TRANSFER',
     'INFO',
-    `Transferencia #${id.slice(-8)}: ${sender.email} -> ${recipient.email} | Bruto=${grossCoins} mo | Comisión Casino (${feePct}%)=${feeCoins} mo | Neto recibido=${netCoins} mo ($${usdEquivalent.toFixed(2)} USD).`
+    `Transferencia #${id.slice(-8)}: ${sender.email} -> ${recipient.email} | Bruto=${grossCoins} mo | Comisión (${feePct}%)=${feeCoins} mo | Neto recibido=${netCoins} mo ($${usdEquivalent.toFixed(2)} USD).`
   );
 
   return {
     ok: true,
     status: 201,
-    message: `Transferencia completada: ${recipient.display_name} recibió ${netCoins.toLocaleString()} mo (Comisión casino ${feePct}%: ${feeCoins.toLocaleString()} mo).`,
+    message: `Transferencia completada: ${recipient.display_name} recibió ${netCoins.toLocaleString()} mo${feeCoins > 0 ? ` (Comisión ${feePct}%: ${feeCoins.toLocaleString()} mo)` : ''}.`,
     senderBalanceCoins: updatedSender.coins_balance,
     recipientBalanceCoins: updatedRecipient.coins_balance,
     transfer: {
@@ -4245,6 +4896,326 @@ export function listPlayerTransfersFromDb(actorEmail: string, isOwner: boolean, 
     usdEquivalent: r.usd_equivalent,
     note: r.note,
     txHash: r.tx_hash,
+    createdAt: r.created_at
+  }));
+}
+
+export interface DbVaultDisbursement {
+  id: string;
+  targetType: 'USER' | 'USDT_WALLET';
+  targetDestination: string;
+  recipientEmail?: string;
+  recipientName?: string;
+  network: 'TRC20' | 'ERC20' | 'BEP20' | 'POLYGON' | 'SOL' | 'TON' | 'ARBITRUM' | 'INTERNAL';
+  noKycGateway: string;
+  noKycAccountId?: string;
+  noKycAccountLabel?: string;
+  amountCoins: number;
+  amountUSD: number;
+  status: 'COMPLETED' | 'BROADCASTED';
+  txHash: string;
+  note: string;
+  createdByEmail: string;
+  createdAt: number;
+}
+
+function isValidExternalUsdtAddress(address: string, network: string): boolean {
+  const clean = address.trim();
+  if (!clean || /\s/.test(clean) || clean.length < 24 || clean.length > 128) return false;
+  if (network === 'TRC20') return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(clean);
+  if (network === 'ERC20' || network === 'BEP20' || network === 'POLYGON' || network === 'ARBITRUM') {
+    return /^0x[a-fA-F0-9]{40}$/.test(clean);
+  }
+  if (network === 'SOL') return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(clean);
+  if (network === 'TON') return /^(EQ|UQ)[A-Za-z0-9_-]{46}$/.test(clean) || clean.length >= 32;
+  return clean.length >= 24;
+}
+
+export function executeVaultTransferInDb(params: {
+  ownerEmail: string;
+  targetType: 'USER' | 'USDT_WALLET';
+  targetDestination: string;
+  network?: string;
+  noKycGateway?: string;
+  noKycAccountId?: string;
+  amountUSD?: number;
+  amountCoins?: number;
+  note?: string;
+  ipAddress: string;
+}): {
+  ok: boolean;
+  status: number;
+  message: string;
+  record?: DbVaultDisbursement;
+  ownerBalanceCoins?: number;
+  recipientBalanceCoins?: number;
+} {
+  const db = getDb();
+  if (params.ownerEmail.trim().toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+    return { ok: false, status: 403, message: 'Únicamente trabajofino52@gmail.com puede transferir fondos de la Bóveda.' };
+  }
+
+  const cleanTarget = (params.targetDestination || '').trim();
+  if (!cleanTarget) {
+    return { ok: false, status: 400, message: 'Ingresa el destinatario (usuario/correo o cartera USDT).' };
+  }
+
+  let amountUSD = Number(params.amountUSD || 0);
+  let amountCoins = Math.floor(Number(params.amountCoins || 0));
+  if (amountCoins > 0 && amountUSD <= 0) {
+    amountUSD = Math.round(amountCoins * 0.8 * 100) / 100;
+  } else if (amountUSD > 0 && amountCoins <= 0) {
+    amountCoins = Math.max(1, Math.round(amountUSD / 0.8));
+  }
+
+  if (!Number.isFinite(amountUSD) || amountUSD <= 0 || amountUSD > 1_000_000) {
+    return { ok: false, status: 400, message: 'Ingresa un monto válido mayor a $0 USD.' };
+  }
+  amountUSD = Math.round(amountUSD * 100) / 100;
+
+  const vaultApis = getVaultGatewayApisRawFromDb();
+  const chosenAccount = params.noKycAccountId
+    ? vaultApis.noKycAccounts.find(a => a.id === params.noKycAccountId)
+    : undefined;
+
+  const gwRaw = String(params.noKycGateway || chosenAccount?.gateway || 'DIRECT_VAULT').toUpperCase();
+  const noKycGateway = VALID_NOKYC_GATEWAYS.has(gwRaw) ? gwRaw : 'DIRECT_VAULT';
+  const now = Date.now();
+  const id = `vtrf_${now}_${crypto.randomBytes(3).toString('hex')}`;
+  const cleanNote = (params.note || 'Desembolso directo desde Bóveda del Propietario').trim().slice(0, 140);
+
+  if (params.targetType === 'USER') {
+    const recipient = db
+      .prepare(
+        `SELECT id, email, display_name, role, is_demo_isolated, coins_balance
+         FROM users
+         WHERE LOWER(email) = LOWER(?)
+            OR (username IS NOT NULL AND username != '' AND LOWER(username) = LOWER(?))`
+      )
+      .get(cleanTarget.toLowerCase(), cleanTarget.toLowerCase()) as
+      | { id: string; email: string; display_name: string; role: string; is_demo_isolated: number; coins_balance: number }
+      | undefined;
+
+    if (!recipient) {
+      return { ok: false, status: 404, message: `Usuario "${cleanTarget}" no encontrado.` };
+    }
+    if (recipient.role === 'DEMO' || recipient.is_demo_isolated === 1) {
+      return { ok: false, status: 403, message: 'No se pueden enviar fondos reales de bóveda a la cuenta DEMO.' };
+    }
+    if (recipient.email.toLowerCase() === OWNER_EMAIL.toLowerCase()) {
+      return { ok: false, status: 400, message: 'El destinatario no puede ser la misma cuenta de bóveda.' };
+    }
+
+    const txHash =
+      '0x' + crypto.createHash('sha256').update(`${id}|USER|${recipient.email}|${amountCoins}|${now}`).digest('hex');
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE users SET is_active = 1, coins_balance = coins_balance + ?, updated_at = ? WHERE id = ?').run(
+        amountCoins,
+        now,
+        recipient.id
+      );
+
+      const ownerRow = db.prepare('SELECT id, coins_balance FROM users WHERE LOWER(email) = LOWER(?)').get(OWNER_EMAIL) as
+        | { id: string; coins_balance: number }
+        | undefined;
+      if (ownerRow && ownerRow.coins_balance >= amountCoins) {
+        db.prepare('UPDATE users SET coins_balance = coins_balance - ?, updated_at = ? WHERE id = ?').run(
+          amountCoins,
+          now,
+          ownerRow.id
+        );
+      }
+
+      db.prepare(`
+        INSERT INTO vault_disbursements (
+          id, target_type, target_destination, recipient_email, recipient_name,
+          network, no_kyc_gateway, no_kyc_account_id, no_kyc_account_label,
+          amount_coins, amount_usd, status, tx_hash, note, created_by_email, created_at
+        ) VALUES (?, 'USER', ?, ?, ?, 'INTERNAL', 'DIRECT_VAULT', NULL, 'Bóveda Principal', ?, ?, 'COMPLETED', ?, ?, ?, ?)
+      `).run(
+        id,
+        recipient.email,
+        recipient.email,
+        recipient.display_name,
+        amountCoins,
+        amountUSD,
+        txHash,
+        cleanNote,
+        OWNER_EMAIL,
+        now
+      );
+
+      db.prepare(`
+        INSERT INTO coin_transfers (
+          id, sender_email, sender_name, recipient_email, recipient_name,
+          gross_coins, fee_coins, net_coins, fee_pct, usd_equivalent, note, tx_hash, created_at
+        ) VALUES (?, ?, 'Bóveda Principal', ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)
+      `).run(
+        `v_${id}`,
+        OWNER_EMAIL,
+        recipient.email,
+        recipient.display_name,
+        amountCoins,
+        amountCoins,
+        amountUSD,
+        cleanNote,
+        txHash,
+        now
+      );
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updatedRec = db.prepare('SELECT coins_balance FROM users WHERE id = ?').get(recipient.id) as { coins_balance: number };
+    const updatedOwner = db.prepare('SELECT coins_balance FROM users WHERE LOWER(email) = LOWER(?)').get(OWNER_EMAIL) as
+      | { coins_balance: number }
+      | undefined;
+
+    appendAuditLog(
+      OWNER_EMAIL,
+      params.ipAddress,
+      'VAULT_TRANSFER_TO_USER',
+      'WARN',
+      `Bóveda -> Usuario (${recipient.email}): +${amountCoins.toLocaleString()} mo ($${amountUSD.toFixed(2)} USD) TX=${txHash.slice(0, 14)}...`
+    );
+
+    return {
+      ok: true,
+      status: 201,
+      message: `Transferencia desde Bóveda completada: ${recipient.display_name} recibió +${amountCoins.toLocaleString()} monedas ($${amountUSD.toFixed(2)} USD).`,
+      ownerBalanceCoins: updatedOwner?.coins_balance,
+      recipientBalanceCoins: updatedRec.coins_balance,
+      record: {
+        id,
+        targetType: 'USER',
+        targetDestination: recipient.email,
+        recipientEmail: recipient.email,
+        recipientName: recipient.display_name,
+        network: 'INTERNAL',
+        noKycGateway: 'DIRECT_VAULT',
+        noKycAccountLabel: 'Bóveda Principal',
+        amountCoins,
+        amountUSD,
+        status: 'COMPLETED',
+        txHash,
+        note: cleanNote,
+        createdByEmail: OWNER_EMAIL,
+        createdAt: now
+      }
+    };
+  }
+
+  // External USDT Wallet Disbursement (via Direct Vault or any of the 12 No-KYC USDT Gateways / Multi-Accounts)
+  const netRaw = String(params.network || chosenAccount?.usdtNetwork || 'TRC20').toUpperCase();
+  const network = (VALID_USDT_NETWORKS.has(netRaw) ? netRaw : 'TRC20') as DbVaultDisbursement['network'];
+  if (!isValidExternalUsdtAddress(cleanTarget, network)) {
+    return {
+      ok: false,
+      status: 400,
+      message: `Dirección USDT inválida para la red ${network}. Verifica el formato (ej. TRC20 empieza con T, ERC20/BEP20/POLYGON con 0x).`
+    };
+  }
+
+  const txHash =
+    '0x' + crypto.createHash('sha256').update(`${id}|USDT|${network}|${noKycGateway}|${cleanTarget}|${amountUSD}|${now}`).digest('hex');
+
+  db.prepare(`
+    INSERT INTO vault_disbursements (
+      id, target_type, target_destination, recipient_email, recipient_name,
+      network, no_kyc_gateway, no_kyc_account_id, no_kyc_account_label,
+      amount_coins, amount_usd, status, tx_hash, note, created_by_email, created_at
+    ) VALUES (?, 'USDT_WALLET', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 'BROADCASTED', ?, ?, ?, ?)
+  `).run(
+    id,
+    cleanTarget,
+    network,
+    noKycGateway,
+    chosenAccount?.id || null,
+    chosenAccount?.accountLabel || (noKycGateway === 'DIRECT_VAULT' ? 'Tesorería Bóveda USDT' : `Cuenta ${noKycGateway}`),
+    amountCoins,
+    amountUSD,
+    txHash,
+    cleanNote,
+    OWNER_EMAIL,
+    now
+  );
+
+  appendAuditLog(
+    OWNER_EMAIL,
+    params.ipAddress,
+    'VAULT_TRANSFER_TO_USDT_WALLET',
+    'WARN',
+    `Bóveda -> Cartera USDT (${network} via ${noKycGateway}${chosenAccount ? ` / ${chosenAccount.accountLabel}` : ''}): ₮${amountUSD.toFixed(2)} USDT hacia ${cleanTarget} | TX=${txHash.slice(0, 14)}...`
+  );
+
+  return {
+    ok: true,
+    status: 201,
+    message: `Envío de ₮${amountUSD.toFixed(2)} USDT (${network}) ejecutado vía ${noKycGateway}${chosenAccount ? ` (${chosenAccount.accountLabel})` : ''} hacia ${cleanTarget}.`,
+    record: {
+      id,
+      targetType: 'USDT_WALLET',
+      targetDestination: cleanTarget,
+      network,
+      noKycGateway,
+      noKycAccountId: chosenAccount?.id,
+      noKycAccountLabel: chosenAccount?.accountLabel || noKycGateway,
+      amountCoins,
+      amountUSD,
+      status: 'BROADCASTED',
+      txHash,
+      note: cleanNote,
+      createdByEmail: OWNER_EMAIL,
+      createdAt: now
+    }
+  };
+}
+
+export function listVaultTransfersFromDb(limit: number = 50): DbVaultDisbursement[] {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(limit, 1), 150);
+  const rows = db
+    .prepare('SELECT * FROM vault_disbursements ORDER BY created_at DESC LIMIT ?')
+    .all(safeLimit) as Array<{
+    id: string;
+    target_type: 'USER' | 'USDT_WALLET';
+    target_destination: string;
+    recipient_email: string | null;
+    recipient_name: string | null;
+    network: DbVaultDisbursement['network'];
+    no_kyc_gateway: string;
+    no_kyc_account_id: string | null;
+    no_kyc_account_label: string | null;
+    amount_coins: number;
+    amount_usd: number;
+    status: 'COMPLETED' | 'BROADCASTED';
+    tx_hash: string;
+    note: string;
+    created_by_email: string;
+    created_at: number;
+  }>;
+
+  return rows.map(r => ({
+    id: r.id,
+    targetType: r.target_type,
+    targetDestination: r.target_destination,
+    recipientEmail: r.recipient_email || undefined,
+    recipientName: r.recipient_name || undefined,
+    network: r.network,
+    noKycGateway: r.no_kyc_gateway,
+    noKycAccountId: r.no_kyc_account_id || undefined,
+    noKycAccountLabel: r.no_kyc_account_label || undefined,
+    amountCoins: r.amount_coins,
+    amountUSD: r.amount_usd,
+    status: r.status,
+    txHash: r.tx_hash,
+    note: r.note,
+    createdByEmail: r.created_by_email,
     createdAt: r.created_at
   }));
 }

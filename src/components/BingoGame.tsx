@@ -179,7 +179,7 @@ export const BingoGame: React.FC = () => {
   const handleStartRound = async () => {
     if (!authToken) {
       openAuthModal('LOGIN');
-      addNotification('Inicia Sesión', 'Inicia sesión para jugar rondas de Bingo verificadas en SQLite.', 'info');
+      addNotification('Inicia Sesión', 'Inicia sesión para jugar rondas de Bingo verificadas en el servidor.', 'info');
       return;
     }
     if (coins < totalStake) {
@@ -468,7 +468,7 @@ export const BingoGame: React.FC = () => {
                   Bingo Profesional 75
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                  Compite contra jugadores en tiempo real por Línea, 4 Esquinas, Cruz X y Cartón Lleno. Cada bola es generada y verificada matemáticamente en SQLite.
+                  Compite contra jugadores en tiempo real por Línea, 4 Esquinas, Cruz X y Cartón Lleno. Cada bola es generada y verificada matemáticamente en el servidor.
                 </p>
               </div>
 
@@ -683,7 +683,7 @@ export const BingoGame: React.FC = () => {
               <div className="p-3.5 rounded-2xl bg-emerald-950/25 border border-emerald-500/30 flex items-start gap-2.5 text-[11px] text-emerald-200">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Sorteo protegido contra trampas: las bolas futuras nunca se envían al navegador y cada premio se valida en SQLite.
+                  Sorteo protegido contra trampas: las bolas futuras nunca se envían al navegador y cada premio se valida en el servidor.
                 </span>
               </div>
             </div>

@@ -31,6 +31,9 @@ export const PlayerTransferExchangeModal: React.FC = () => {
     preferredPayoutMethod,
     preferredPayoutAddress,
     authToken,
+    isOwner,
+    canTransferCoins,
+    transferAllowance,
     isDemoAccount,
     isRealAccountActive,
     vaultRetentionRate,
@@ -84,9 +87,19 @@ export const PlayerTransferExchangeModal: React.FC = () => {
       ? Math.max(1, Math.round(parsedTransferAmount * (transferFeeRate / 100)))
       : 0;
   const calculatedNetCoins = Math.max(0, parsedTransferAmount - calculatedFeeCoins);
+  const hasActivePctLimit = Boolean(
+    !isOwner &&
+      transferAllowance &&
+      (transferAllowance.dailyPct > 0 || transferAllowance.weeklyPct > 0 || transferAllowance.monthlyPct > 0)
+  );
+  const exceedsAllowanceCap =
+    hasActivePctLimit && transferAllowance ? parsedTransferAmount > transferAllowance.maxSendableNowCoins : false;
+
   const transferInvalid =
     isDemoAccount ||
     !authToken ||
+    (!isOwner && !canTransferCoins) ||
+    exceedsAllowanceCap ||
     !recipientEmail.trim() ||
     parsedTransferAmount <= 0 ||
     parsedTransferAmount > coins ||
@@ -270,7 +283,7 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                   <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
                   <h4 className="text-sm font-bold text-amber-300">Sesión Segura Requerida</h4>
                   <p className="text-xs text-slate-400">
-                    Inicia sesión con tu cuenta registrada o un perfil Tester VM para transferir monedas en vivo por la red local o Ngrok.
+                    Inicia sesión con tu cuenta registrada para transferir monedas entre jugadores.
                   </p>
                   <button
                     type="button"
@@ -283,8 +296,52 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                     Autenticar Cuenta
                   </button>
                 </div>
+              ) : !isOwner && !canTransferCoins ? (
+                <div className="p-5 rounded-2xl bg-slate-950 border border-rose-500/40 text-center space-y-3">
+                  <div className="w-12 h-12 mx-auto rounded-xl bg-rose-950 border border-rose-500/50 flex items-center justify-center text-rose-300">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <h4 className="text-sm font-bold text-rose-300">
+                    Transferencias P2P No Autorizadas
+                  </h4>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    Tu cuenta requiere autorización explícita del Administrador para transferir monedas a otros jugadores. Puedes seguir usando la pestaña de Cambio & Retiro PayPal/USDT.
+                  </p>
+                </div>
               ) : (
                 <form onSubmit={handleSendTransfer} className="space-y-4">
+                  {/* Global D/W/M Transfer Allowance Info for Authorized Players */}
+                  {!isOwner && canTransferCoins && transferAllowance && (
+                    <div className="p-3.5 rounded-xl bg-cyan-950/25 border border-cyan-500/35 text-xs space-y-1.5 font-mono tabular-nums">
+                      <div className="flex items-center justify-between text-cyan-300 font-sans font-bold">
+                        <span>Tu Límite Global de Transferencia Autorizado</span>
+                        <span className="text-emerald-300">
+                          Disponible hoy: {transferAllowance.maxSendableNowCoins.toLocaleString()} mo
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-300">
+                        <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+                          <div className="text-slate-400 text-[10px]">Diario ({transferAllowance.dailyPct || 100}%)</div>
+                          <div className="font-bold text-amber-300">
+                            {transferAllowance.dailyPct > 0 ? `${transferAllowance.dailyRemainingCoins.toLocaleString()} mo` : 'Sin tope'}
+                          </div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+                          <div className="text-slate-400 text-[10px]">Semanal ({transferAllowance.weeklyPct || 100}%)</div>
+                          <div className="font-bold text-amber-300">
+                            {transferAllowance.weeklyPct > 0 ? `${transferAllowance.weeklyRemainingCoins.toLocaleString()} mo` : 'Sin tope'}
+                          </div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+                          <div className="text-slate-400 text-[10px]">Mensual ({transferAllowance.monthlyPct || 100}%)</div>
+                          <div className="font-bold text-amber-300">
+                            {transferAllowance.monthlyPct > 0 ? `${transferAllowance.monthlyRemainingCoins.toLocaleString()} mo` : 'Sin tope'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Directory Quick Select (Only populated for Owner) */}
                   {otherPlayers.length > 0 && (
                     <div className="space-y-2">
@@ -329,17 +386,17 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block mb-1">
-                        Correo del Jugador Destinatario
+                        Correo o @usuario Destinatario
                       </label>
                       <input
-                        type="email"
+                        type="text"
                         required
                         value={recipientEmail}
                         onChange={e => {
                           setRecipientEmail(e.target.value);
                           setTransferFeedback(null);
                         }}
-                        placeholder="destinatario@correo.com"
+                        placeholder="destinatario@correo.com o @usuario"
                         className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-amber-400"
                       />
                     </div>
@@ -381,9 +438,14 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                       <span className="text-slate-100 font-bold">{parsedTransferAmount.toLocaleString()} mo</span>
                     </div>
                     <div className="flex items-center justify-between text-rose-400">
-                      <span>Comisión del Casino ({transferFeeRate}% → Bóveda Dueño):</span>
+                      <span>Comisión de Plataforma ({transferFeeRate}%):</span>
                       <span className="font-bold">-{calculatedFeeCoins.toLocaleString()} mo</span>
                     </div>
+                    {exceedsAllowanceCap && transferAllowance && (
+                      <div className="text-[11px] text-rose-300 font-sans pt-1">
+                        Supera tu límite autorizado actual ({transferAllowance.maxSendableNowCoins.toLocaleString()} mo disponibles).
+                      </div>
+                    )}
                     <div className="pt-1.5 border-t border-slate-800 flex items-center justify-between text-emerald-400 font-bold text-sm">
                       <span>Neto Acreditado al Destinatario:</span>
                       <span>
@@ -489,7 +551,7 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                   <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
                     <div className="text-[10px] text-slate-400 font-sans">Comisión Casino ({redemptionFeeRate}%)</div>
                     <div className="text-base font-bold text-rose-400">-${maxCashoutFeeUsd.toFixed(2)} USD</div>
-                    <div className="text-[10px] text-slate-500">Retenido en Bóveda</div>
+                    <div className="text-[10px] text-slate-500">Comisión aplicada</div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-900 border border-emerald-500/30">
                     <div className="text-[10px] text-slate-400 font-sans">Neto a Recibir ({100 - redemptionFeeRate}%)</div>
@@ -502,13 +564,13 @@ export const PlayerTransferExchangeModal: React.FC = () => {
                   <div className="flex items-start gap-2">
                     <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                     <span>
-                      Cuando solicitas el canje en PayPal o USDT, la orden entra con <strong>Espera de Autorización</strong>. Al autorizarla el <strong>Administrador de Bóveda</strong>, el sistema despacha automáticamente el pago vía <strong>PayPal Payouts</strong> o registra el envío <strong>USDT TRC-20</strong>.
+                      Cuando solicitas el canje en PayPal o USDT, la orden entra con <strong>Espera de Autorización</strong>. Al autorizarla el <strong>Administrador</strong>, el sistema despacha automáticamente el pago vía <strong>PayPal Payouts</strong> o registra el envío <strong>USDT TRC-20</strong>.
                     </span>
                   </div>
                   {preferredPayoutAddress && (
                     <div className="pt-1.5 border-t border-slate-800/80 text-emerald-300 font-mono flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        Tu método guardado en SQLite ({username ? `@${username}` : userEmail}):{' '}
+                        Tu método guardado ({username ? `@${username}` : userEmail}):{' '}
                         <strong>{preferredPayoutMethod}</strong>
                       </span>
                       <span className="truncate max-w-[260px] text-slate-200">{preferredPayoutAddress}</span>

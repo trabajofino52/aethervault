@@ -121,7 +121,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'configId', 'ownerUid', 'ownerEmail', 'btcpayEnabled', 'btcpayServerUrl',
           'btcpayStoreId', 'nowpaymentsEnabled', 'coingateEnabled', 'cryptomusEnabled',
-          'oxapayEnabled', 'plisioEnabled', 'noKycMode', 'secretsDeferred',
+          'oxapayEnabled', 'plisioEnabled', 'coinpaymentsEnabled', 'shkeeperEnabled',
+          'blockonomicsEnabled', 'mixpayEnabled', 'paykassaEnabled', 'bithideEnabled',
+          'noKycAccountsCount', 'noKycMode', 'secretsDeferred',
           'activeOnRamp', 'preferredVirtualCard', 'maxClientWithdrawalPct',
           'requiresOwnerAuth', 'createdAt', 'updatedAt'
         ]) &&
@@ -137,6 +139,13 @@ service cloud.firestore {
         (!('cryptomusEnabled' in data) || data.cryptomusEnabled is bool) &&
         (!('oxapayEnabled' in data) || data.oxapayEnabled is bool) &&
         (!('plisioEnabled' in data) || data.plisioEnabled is bool) &&
+        (!('coinpaymentsEnabled' in data) || data.coinpaymentsEnabled is bool) &&
+        (!('shkeeperEnabled' in data) || data.shkeeperEnabled is bool) &&
+        (!('blockonomicsEnabled' in data) || data.blockonomicsEnabled is bool) &&
+        (!('mixpayEnabled' in data) || data.mixpayEnabled is bool) &&
+        (!('paykassaEnabled' in data) || data.paykassaEnabled is bool) &&
+        (!('bithideEnabled' in data) || data.bithideEnabled is bool) &&
+        (!('noKycAccountsCount' in data) || (data.noKycAccountsCount is number && data.noKycAccountsCount >= 0 && data.noKycAccountsCount <= 40)) &&
         (!('noKycMode' in data) || data.noKycMode is bool) &&
         (!('secretsDeferred' in data) || data.secretsDeferred is bool) &&
         (!('activeOnRamp' in data) || (data.activeOnRamp is string && data.activeOnRamp.size() <= 64)) &&
@@ -362,7 +371,10 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'btcpayEnabled', 'btcpayServerUrl', 'btcpayStoreId',
           'nowpaymentsEnabled', 'coingateEnabled', 'cryptomusEnabled',
-          'oxapayEnabled', 'plisioEnabled', 'noKycMode', 'secretsDeferred',
+          'oxapayEnabled', 'plisioEnabled', 'coinpaymentsEnabled',
+          'shkeeperEnabled', 'blockonomicsEnabled', 'mixpayEnabled',
+          'paykassaEnabled', 'bithideEnabled', 'noKycAccountsCount',
+          'noKycMode', 'secretsDeferred',
           'activeOnRamp', 'preferredVirtualCard', 'updatedAt'
         ]);
 

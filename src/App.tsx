@@ -58,8 +58,7 @@ import {
   LogIn,
   AlertTriangle,
   Wallet,
-  CreditCard,
-  Database
+  CreditCard
 } from 'lucide-react';
 import { soundFx } from './utils/audio';
 
@@ -155,7 +154,7 @@ const StoreHeroHome: React.FC = () => {
           <div className="lg:col-span-5 relative min-h-[300px] lg:min-h-full">
             <img
               src="/src/assets/images/hero_casino_vault_1793650646325.jpg"
-              alt="Bóveda de Activos Digitales y Casino AetherVault"
+              alt="Casino AetherVault"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
@@ -563,7 +562,7 @@ const StoreHeroHome: React.FC = () => {
                 Blackjack 21 Las Vegas
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Mesa VIP frente al crupier de la bóveda. Acciones de pedir carta, plantarse y doblar apuesta con seguro.
+                Mesa VIP frente al crupier del casino. Acciones de pedir carta, plantarse y doblar apuesta con seguro.
               </p>
               <div className="pt-2 flex items-center justify-between text-xs text-emerald-400 font-semibold">
                 <span>Jugar Blackjack</span>
@@ -828,7 +827,7 @@ const MainContent: React.FC = () => {
             🔒
           </div>
           <h2 className="text-xl font-bold text-slate-100 font-display">
-            Acceso Exclusivo: Bóveda del Dueño
+            Acceso Exclusivo de Administración
           </h2>
           <p className="text-xs text-slate-300 leading-relaxed">
             Esta sección administrativa únicamente es visible tras iniciar sesión con las credenciales de administrador autorizadas.
@@ -1096,13 +1095,13 @@ const PublicRegistrationGate: React.FC = () => {
               <span className="text-lg font-bold tracking-tight text-slate-100 font-display">
                 Aether<span className="text-amber-400">Vault</span>
               </span>
-              <p className="text-[11px] text-slate-400">Acceso Privado · Base de Datos SQLite Local</p>
+              <p className="text-[11px] text-slate-400">Acceso Privado · Plataforma Segura</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Database className="w-4 h-4 text-emerald-400" />
-            <span className="hidden sm:inline">SQLite Cifrado</span>
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span className="hidden sm:inline">Cifrado E2EE SHA-256</span>
           </div>
         </div>
       </header>
@@ -1115,13 +1114,13 @@ const PublicRegistrationGate: React.FC = () => {
             <div className="space-y-4">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Acceso Protegido SQLite</span>
+                <span>Acceso Protegido E2EE</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-100 font-display leading-tight">
                 Inicia Sesión o Crea tu Usuario
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                Ingresa con tu usuario y contraseña para acceder a Ruleta Europea, Blackjack 21, Póker Video, Carrera de Perros y Carrera de Caballos. Si eres nuevo, crea tu cuenta y elige cómo quieres cobrar: <strong>USDT</strong> o <strong>PayPal</strong>.
+                Ingresa con tu usuario y contraseña para acceder a Bingo 75, Ruleta Europea, Blackjack 21, Póker Video, Carrera de Perros y Carrera de Caballos. Si eres nuevo, crea tu cuenta y elige cómo quieres cobrar: <strong>USDT</strong> o <strong>PayPal</strong>.
               </p>
             </div>
 
@@ -1132,11 +1131,11 @@ const PublicRegistrationGate: React.FC = () => {
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Depósitos por PayPal, Tarjeta Visa/MC y USDT a Bóveda</span>
+                <span>Depósitos por PayPal, Tarjeta Visa/MC y USDT Directo</span>
               </div>
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Cuentas aisladas en SQLite local sin exponer usuarios</span>
+                <span>Cuentas privadas y aisladas sin exponer datos de otros jugadores</span>
               </div>
             </div>
           </div>
@@ -1388,7 +1387,7 @@ const PublicRegistrationGate: React.FC = () => {
                     <span className="text-[11px] uppercase tracking-wider text-emerald-300 font-bold">
                       ¿Cómo quieres que te paguen? *
                     </span>
-                    <span className="text-[10px] text-slate-400">Guardado en SQLite</span>
+                    <span className="text-[10px] text-slate-400">Guardado de forma segura</span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -1484,7 +1483,7 @@ const PublicRegistrationGate: React.FC = () => {
                   <Coins className="w-4 h-4" />
                   <span>
                     {isSubmitting
-                      ? 'Creando usuario en SQLite...'
+                      ? 'Creando usuario...'
                       : openStoreAfter
                       ? 'Crear Usuario y Comprar Monedas'
                       : 'Crear Usuario'}
@@ -1497,7 +1496,7 @@ const PublicRegistrationGate: React.FC = () => {
       </main>
 
       <footer className="border-t border-slate-800/80 py-5 px-6 text-xs text-slate-500 text-center">
-        AetherVault · SQLite Local & Pasarela Internacional (USDT / PayPal)
+        AetherVault · Pasarela Internacional Segura (USDT / PayPal)
       </footer>
     </div>
   );
