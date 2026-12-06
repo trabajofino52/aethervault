@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import http from 'node:http';
 import { createServer as createViteServer } from 'vite';
 import {
   getDb,
@@ -2690,12 +2691,16 @@ async function bootstrapServer() {
     res.json({ ok: true, testers: listVmTestersFromDb() });
   });
 
+  const httpServer = http.createServer(app);
+  const isHmrDisabled = process.env.DISABLE_HMR === 'true';
+
   // Mount Vite middleware in dev or serve dist/ in production
   if (!IS_PROD) {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true'
+        hmr: isHmrDisabled ? false : { server: httpServer },
+        ws: isHmrDisabled ? false : { server: httpServer }
       },
       appType: 'spa'
     });
@@ -2710,7 +2715,7 @@ async function bootstrapServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[AetherVault] Servidor seguro activo en http://0.0.0.0:${PORT} (${IS_PROD ? 'PRODUCTION' : 'DEV'})`);
   });
 }
